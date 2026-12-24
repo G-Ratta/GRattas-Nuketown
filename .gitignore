@@ -1,0 +1,7 @@
+build/
+obj/
+dist/
+selftest_out/
+items/
+*.dll
+*.log

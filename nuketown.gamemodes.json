@@ -1,0 +1,6 @@
+// Game modes for Nuketown. Needs the GameModes mod; ignored without it.
+{
+  "level": "Nuketown",
+  "modes": ["ffa", "gungame"],
+  "defaultMode": "ffa"
+}
