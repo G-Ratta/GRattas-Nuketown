@@ -1,8 +1,68 @@
-# GRatta's Nuketown
+
+
+
+<img width="1873" height="832" alt="Nuketown" src="https://github.com/user-attachments/assets/39263ac3-1263-4397-b7f9-54b68e535e2f" />
+
+
+
+##NUKETOWN for RETUBED
+
+Nuketown is a faithful port from blackops 1 multiplayer map "Nuketown". remade in unity and advaible for retubes as a sandbox or play Gun game/free for all with game mode
+
+Requirements 
+
+This mod has 2 requirments:
+
+https://github.com/G-Ratta/GRattas-GameModes
+
+https://github.com/G-Ratta/GRattas-Configurable-Wrist-Menus
+
+Gamemode
+
+This map comes with 2 gamemodes
+
+Free-for-all & Gun Game (Note this are a wip and will be expanded on, and additnal game modes will be added)
+
+To start a game, go to vendo and click gamemodes
+
+the choose the game mode you want to play and hit start
+
+
+
+##Map features
+destroyable cars
+Physics base props
+destroyable props
+climbable surfaces
+
+##Gamemodes
+
+
+##Planned features
+More Improved props
+Particle systems for car explosion
+Hand poses for climbing lattices
+PBR matrieals
+better indoor lighting
+
+
+
+
+### !! This is a Work in progress, expect bugs !!
+
+Known issues
+-Texture bugs, miss match
+-holes in geomety
+-Lighting glitches
+-Missing props
+
+
+feel free to report any bugs or ideas you may see
+
+
+
 
 **Beta (0.1.0):** expect bugs, and things may change between versions.
-
-Code for a Nuketown sandbox level in RETUBED, built with TubeKit.
 
 - Climbable porch lattices
 - Breakable windows
@@ -10,6 +70,6 @@ Code for a Nuketown sandbox level in RETUBED, built with TubeKit.
 - TV screens that draw a fake sky
 - Free For All and Gun Game with [GRatta's GameModes](../../../GRattas-GameModes) (optional)
 
-## This repository has no map files
-The level's models and textures come from other games and are not mine to share, so only the code is here.
-There is no playable download, and building this code alone does not produce the map.
+
+
+
