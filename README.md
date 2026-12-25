@@ -11,7 +11,7 @@ Nuketown is a faithful port from blackops 1 multiplayer map "Nuketown". remade i
 
 Requirements 
 
-This mod has 2 requirments:
+This mod has 2 optional requirements:
 
 https://github.com/G-Ratta/GRattas-GameModes
 
@@ -69,6 +69,14 @@ feel free to report any bugs or ideas you may see
 - Exploding vehicles
 - TV screens that draw a fake sky
 - Free For All and Gun Game with [GRatta's GameModes](../../../GRattas-GameModes) (optional)
+
+
+
+<img width="1488" height="1487" alt="20B2F8~1" src="https://github.com/user-attachments/assets/fb9e9724-5025-4dc8-820a-902fe38a543c" />
+
+<img width="1488" height="1487" alt="20B572~1" src="https://github.com/user-attachments/assets/38b89076-5607-49dd-be71-7095c710b35c" />
+
+
 
 
 
