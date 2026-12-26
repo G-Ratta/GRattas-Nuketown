@@ -72,6 +72,33 @@ feel free to report any bugs or ideas you may see
 
 
 
+## Credits
+
+This asset is a Unity port of [this CS:GO map on GameBanana](https://gamebanana.com/mods/298209), which is listed under the **Creative Commons Attribution-NonCommercial-NoDerivs 4.0 Unported License (CC BY-NC-ND 4.0)**.
+
+Full credit goes to the original creators as listed on the map page:
+
+### Key Authors
+* **Alex-Road** — CS:S conversion
+
+### Original Authors
+* **Valve Corporation** — Original map
+
+### Contributors
+* **komaokc**
+* **uPic**
+* **FireWavezZ** — Textures
+* **Sapientia Studio** — Flag texture pack
+* **Caleb Kimbrough** — Textures
+* **Riekephotos** — Textures
+* **Sherrie Thai** — Textures
+* **Tracy Collins** — Textures
+* **Cassie Tobin** — Textures
+* **Dinus Saurus** — Bus model
+
+### Special Thanks
+* **[TDS] clan** — Beta testing
+* **[TDS] Fatus**
 <img width="1488" height="1487" alt="20B2F8~1" src="https://github.com/user-attachments/assets/fb9e9724-5025-4dc8-820a-902fe38a543c" />
 
 <img width="1488" height="1487" alt="20B572~1" src="https://github.com/user-attachments/assets/38b89076-5607-49dd-be71-7095c710b35c" />
