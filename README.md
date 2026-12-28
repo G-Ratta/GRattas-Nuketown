@@ -62,12 +62,7 @@ feel free to report any bugs or ideas you may see
 
 
 
-**Beta (0.1.0):** expect bugs, and things may change between versions.
 
-- Climbable porch lattices
-- Breakable windows
-- Exploding vehicles
-- TV screens that draw a fake sky
 - Free For All and Gun Game with [GRatta's GameModes](../../../GRattas-GameModes) (optional)
 
 
