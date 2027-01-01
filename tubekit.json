@@ -1,15 +1,15 @@
 {
-  "guid": "Gratta.nuketo",
-  "name": "GRatta's Nuketown",
-  "version": "0.1.0",
+  "guid": "Gratta.nuketown",
+  "name": "Nuketown",
+  "version": "0.2.0",
   "author": "GRatta",
   "namespace": "GRatta",
   "description": "Nuketown, rebuilt for RETUBED.",
   "retubed": "C:\\RETUBED",
-  "tubekit": "1.0.0",
+  "tubekit": "1.2.0",
   "assembly": "Nuketown",
-  "package": {"name": "Nuketown", "files": ["README.md", "nuketown.gamemodes.json"]},
-  "bundles": [],
+  "package": {"name": "Nuketown", "files": ["README.md"]},
+  "bundles": ["bundles/nuketown.gamemodes.json", "bundles/nuketown-holes.bundle"],
   "items": "items",
   "website": ""
 }

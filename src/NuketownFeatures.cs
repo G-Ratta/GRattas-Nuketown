@@ -10,7 +10,41 @@
 //     mod's own fireball, smoke and sparks, and the wreck stays where it is, turns black and smokes
 //     (NuketownBreakable with a shared pool per vehicle; the truck and the school bus in the middle
 //     of the street are left whole - the map needs them),
-//   - the loose props break when shot or hit enough (NuketownBreakable; the object is destroyed).
+//   - the loose props break when shot or hit enough (NuketownBreakable; the object is destroyed),
+//   - the fun spawns (menu Nuketown > Add Fun Spawns): the game's own grenades and pressure mines,
+//     a little steel-target range, toys and loot to pick up, and orange barrels that explode when
+//     shot (with a fireball, and they take the barrels next to them with them),
+//   - the TV screens pop with sparks and go dark when shot,
+//   - the props come down when they are damaged enough: a door needs its hinges shot out (hits
+//     near a hinge edge count triple) and then falls off, a painting is knocked askew by the
+//     first hit and drops on the next, a curtain tears off its rod, and a fence gate comes off
+//     like a door; the map's other props are knocked about: mannequins topple, books scatter,
+//     gutters, vines, antennas and light poles fall, hedges burst into leaves, and transformers
+//     short out with sparks and smoke first (NuketownHinged / NuketownKnockable),
+//   - the mannequin heads slowly turn to watch the player when they come near (NuketownWatcher),
+//   - a car sounds its alarm and blinks two amber lights when first hit,
+//   - a hidden red button on the TV stand starts the Nuketown nuke: a klaxon, a countdown, and a
+//     blast at the middle of the map that takes everything breakable around it with it,
+//   - the map itself reacts to bullets (NuketownWall on every piece): dust, and a mark that
+//     depends on what the piece is made of - wood, plaster and the like get a jagged see-through
+//     hole that lasts minutes, cut into the wall by the wall's own shader (Hidden/Nuketown/
+//     HoleCut, shipped in nuketown-holes.bundle beside the DLL: the material discards the pixels
+//     inside each hole's small cylinder, so the room or enemy behind the wall shows through -
+//     and a hole can never open in another wall), while concrete, brick and metal get a chipped,
+//     scuffed mark instead. The mark's size comes from the round's own caliber and shape (an
+//     expanding round opens wider), hot (incendiary) rounds and blasts leave burn marks and
+//     smoke, a breach lets bullets through for a few seconds, and small pieces (fences, single
+//     wall segments) break off with debris. Each hole also gets a sleeve inside it, dressed in
+//     the material of what was shot: its rim is the same jagged shape as the cut, it is cut
+//     away by any hole punched over it, and it runs through every surface the hole cuts (the
+//     last one along the shot), so a fence of boards at slightly different depths, or a wall's
+//     far side, reads as one tunnel through the geometry. The cut reaches the pieces
+//     right behind the hit (the wall's other face, so the hole goes through) and no farther,
+//   - the game's own explosions (grenades, mines, rockets) and the mod's (barrels, vehicles, the
+//     nuke) throw shrapnel holes, burn marks and smoke onto the walls around them,
+//   - the invisible walls around the map are soft: bullets fly through them (the game's "air"
+//     surface) and thrown things pass (they ignore every rigidbody that is not an enemy), while
+//     the player and the enemies are still kept in.
 //
 // This file is compiled by TubeKit's build (profile Code: Own Source, Source Folder: ModSource)
 // together with the generated ModInfo. Settings live in BepInEx\config\<guid>.cfg.
@@ -22,7 +56,9 @@ using BepInEx.Configuration;
 using Footlong;
 using Footlong.Ballistics;
 using Footlong.Content;
+using HarmonyLib;
 using TubeKit;
+using Unity.Entities;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -53,10 +89,44 @@ namespace Gratta.NuketownFeatures
         internal static ConfigEntry<float> PropHealth;
         internal static ConfigEntry<float> DamagePerHit;
 
+        internal static ConfigEntry<bool> ExplosiveBarrels;
+        internal static ConfigEntry<bool> BreakableScreens;
+        internal static ConfigEntry<bool> CreepyMannequins;
+        internal static ConfigEntry<bool> CarAlarms;
+        internal static ConfigEntry<bool> NukeButton;
+        internal static ConfigEntry<bool> HingedProps;
+        internal static ConfigEntry<bool> KnockableProps;
+
+        internal static ConfigEntry<bool> WallEffects;
+        internal static ConfigEntry<bool> WallBreach;
+        internal static ConfigEntry<bool> WallDestruction;
+        internal static ConfigEntry<float> WallHealth;
+        internal static ConfigEntry<bool> SoftBounds;
+        internal static ConfigEntry<float> HoleSeconds;
+        internal static ConfigEntry<int> HoleLimit;
+
+        /// <summary>What the last level build attached of the fun bits (the self-test checks these).</summary>
+        internal static int CountBarrels, CountWatchers, CountWalls, CountSoftWalls;
+
+        /// <summary>The come-down props of the last build: the hinged ones (doors, paintings,
+        /// curtains, gates) and the knocked ones (mannequins, books, gutters, hedges, ...).</summary>
+        internal static int CountHinged, CountKnockables;
+
         static GameShaderHold smokeShaderHold;
         static Material smokeMaterial;
         static Material fireMaterial;
         static Texture2D softPuff;
+
+        /// <summary>The screen material the TVs draw the sky with (the bullet holes reuse it).</summary>
+        internal static Material ScreenSkyMaterial;
+
+        /// <summary>The hole shader from nuketown-holes.bundle beside the DLL: the wall's own
+        /// material cuts each hole into itself (Hidden/Nuketown/HoleCut). Null when the bundle
+        /// is missing or its shader cannot run here; the walls then chip instead of cutting.</summary>
+        internal const string BundleFile = "nuketown-holes.bundle";
+        internal const string HoleShaderName = "Hidden/Nuketown/HoleCut";
+        internal static Shader HoleShader;
+        static ModBundle holeBundle;
 
         static ExternalReference<VisualEffectDef> explosionVfx;
         static bool explosionVfxTried;
@@ -66,7 +136,14 @@ namespace Gratta.NuketownFeatures
         /// once and carries on.</summary>
         const string GlassShardSound = "{4d377670-589c-428d-b5ef-26816a052e6d}";       // event:/Sfx/Imp/Obj/imp_GlassShard
         const string VehicleExplosionSound = "{aa608190-ed64-45eb-8ecb-bf4e79c9f70c}"; // event:/Sfx/Explosive/Explosion/xpl_Barrel_Explosion_A
+        const string CarAlarmSound = "{ac5ebc8a-30dd-4b55-b78e-5599e0722ae2}";         // event:/Sfx/UI/TAH/ui_tah_HoldStart_Alarm
+        const string CountdownBeepSound = "{ce6da058-650f-4bbe-bf6b-a86c78fab909}";   // event:/Sfx/H3VR/Misc/GenericSwitch_Beep
+        const string BigBlastSound = "{a80e4575-f7b2-4541-9b21-538f0601109a}";         // event:/Sfx/Wpn/Grenades/Explosions/xpl_Grenade_Explosion_E
+        internal const string ConcreteDebrisSound = "{58382df2-95ad-4c31-a488-278d99c02434}";   // event:/Sfx/Destructible/dstr_ConcreteBlock
+        internal const string WoodDebrisSound = "{7fc11a07-68e3-47c3-9831-ef807b316472}";       // event:/Sfx/Destructible/dstr_WoodClatter
+        internal const string MetalDebrisSound = "{a55aa9b8-972f-415f-98ea-e061dc94be18}";      // event:/Sfx/Destructible/dstr_Metal_Clattery
         static bool soundWarned;
+        static bool nukeRunning;
 
         /// <summary>The game's own fake-window shader: the one its level-4 windows/panels draw the
         /// sky with, driven by the game's own FakeSky script.</summary>
@@ -106,6 +183,65 @@ namespace Gratta.NuketownFeatures
                     "(one bullet is 50 by default).");
                 DamagePerHit = Config.Bind("Features", "DamagePerHit", 50f,
                     "Damage one bullet or melee hit deals to windows, vehicles and props.");
+
+                ExplosiveBarrels = Config.Bind("Fun", "ExplosiveBarrels", true,
+                    "The orange barrels (from the fun spawns) explode when shot.");
+                BreakableScreens = Config.Bind("Fun", "BreakableScreens", true,
+                    "The TV screens pop with sparks and go dark when shot.");
+                CreepyMannequins = Config.Bind("Fun", "CreepyMannequins", true,
+                    "The mannequin heads slowly turn to watch the player when they come near.");
+                CarAlarms = Config.Bind("Fun", "CarAlarms", true,
+                    "A car sounds its alarm and blinks two amber lights when first hit.");
+                NukeButton = Config.Bind("Fun", "NukeButton", true,
+                    "A hidden red button on the TV stand starts the Nuketown nuke.");
+                HingedProps = Config.Bind("Fun", "HingedProps", true,
+                    "Doors, paintings and curtains come down when shot enough: a door needs its " +
+                    "hinges shot out (hits near a hinge edge count triple), a painting is knocked " +
+                    "askew by the first hit and falls on the next, a curtain tears off its rod.");
+                KnockableProps = Config.Bind("Fun", "KnockableProps", true,
+                    "The map's other props react to bullets: mannequins topple, books scatter, " +
+                    "gutters, vines, antennas and light poles fall, hedges burst into leaves, and " +
+                    "transformers short out with sparks.");
+                WallEffects = Config.Bind("Fun", "WallEffects", true,
+                    "Bullets kick dust off the map's walls and floors, and a small see-through " +
+                    "hole opens where a wall was hit.");
+                WallBreach = Config.Bind("Fun", "WallBreach", true,
+                    "A wall that is shot wears the game's thin drywall surface for a few seconds, " +
+                    "so bullets go through it, then gets its own surface back.");
+                WallDestruction = Config.Bind("Fun", "WallDestruction", true,
+                    "Small pieces of the map (fences, single wall segments) break when shot enough.");
+                WallHealth = Config.Bind("Fun", "WallHealth", 600f,
+                    "Damage a small piece of the map takes before it breaks.");
+                SoftBounds = Config.Bind("Fun", "SoftBounds", true,
+                    "The invisible walls around the map let bullets and thrown things through; " +
+                    "only players and enemies are kept in.");
+                HoleSeconds = Config.Bind("Fun", "HoleSeconds", 120f,
+                    "How long a bullet hole stays open, in seconds.");
+                HoleLimit = Config.Bind("Fun", "HoleLimit", 100,
+                    "How many bullet holes one wall keeps at once.");
+
+                // the hole shader: a hole is cut into the wall itself, so it can never cut a
+                // wall behind it. It ships in the bundle beside the DLL; without it (or on a PC
+                // that cannot run it) the pieces chip instead of opening a hole.
+                holeBundle = Mod.Bundles.Load(BundleFile, HoleShaderName);
+                if (holeBundle.Status.IsAvailable)
+                {
+                    HoleShader = holeBundle.Shader(HoleShaderName);
+                    Mod.Log.Info("Nuketown walls: the hole shader is loaded from " + BundleFile + ".");
+                }
+                else
+                {
+                    Mod.Log.Warning("Nuketown walls: the hole shader is off (" + holeBundle.Status.Reason +
+                                    "). Walls chip instead of showing a hole.");
+                }
+                Mod.Log.Info("Nuketown features: hole build v6 (round holes the size of the round, " +
+                             "jagged ones for shotguns and blasts, soot laid on the surface; doors, " +
+                             "paintings and curtains come down, the other props are knocked about).");
+
+                // the game's own explosions (grenades, mines, rockets), patched: their shrapnel
+                // marks the walls around them. A game update that moves them turns this off with
+                // one warning, and nothing else of the mod changes.
+                Mod.TryPatch("Explosion walls", NuketownExplosionPatch.Apply);
 
                 // what the generated plugin did: read the package, offer it at the VendO, list its levels
                 var items = Mod.Items.LoadPackage("items");
@@ -170,6 +306,7 @@ namespace Gratta.NuketownFeatures
                 screenShaderHold = null;
             }
             swappedScreens.Clear();
+            wallPieces.Clear();
         }
 
         // the level's objects exist by now; the builder made "Nuketown Map" and "Nuketown Props".
@@ -243,6 +380,17 @@ namespace Gratta.NuketownFeatures
                     foreach (var b in groupParts)
                         b.OnBreak += () => BreakVehicle(at, pool);
                     vehicles++;
+                    if (CarAlarms.Value)
+                    {
+                        bool alarmed = false;
+                        foreach (var b in groupParts)
+                            b.OnDamaged += () =>
+                            {
+                                if (alarmed) return;
+                                alarmed = true;
+                                AlarmVehicle(at);
+                            };
+                    }
                 }
             }
 
@@ -338,15 +486,115 @@ namespace Gratta.NuketownFeatures
                 }
             }
 
+            // the props that come down when they are damaged enough: doors, paintings and
+            // curtains hang and fall; mannequins, books, gutters, hedges and the rest are
+            // knocked about. A part of a prop that already carries one (a door's end piece, a
+            // baked mannequin body) only forwards its hits to the root, so a hit anywhere counts.
+            int hinged = 0, knockables = 0;
+            if (HingedProps.Value || KnockableProps.Value)
+            {
+                foreach (var t in LevelTransforms())
+                {
+                    var go = t.gameObject;
+                    if (!go.activeInHierarchy) continue;
+                    var mr = go.GetComponent<MeshRenderer>();
+                    if (mr == null) continue;
+                    if (go.GetComponent<Collider>() == null) continue;
+                    if (go.GetComponent<Rigidbody>() != null) continue;
+                    if (go.GetComponentInParent<Rigidbody>() != null) continue;
+                    if (go.GetComponent<NuketownHinged>() != null || go.GetComponent<NuketownKnockable>() != null) continue;
+                    string key = KeyFor(t, mr);
+                    if (IsVehicle(key) || IsWindow(key)) continue;
+                    string kind = ComeDownKind(key);
+                    if (kind == null) continue;
+                    bool hanging = IsHanging(kind);
+                    if (hanging ? !HingedProps.Value : !KnockableProps.Value) continue;
+                    if (!AttachComeDown(t, kind)) continue;
+                    if (hanging) hinged++;
+                    else knockables++;
+                }
+            }
+
+            int watchers = 0;
+            if (CreepyMannequins.Value)
+            {
+                foreach (var t in LevelTransforms())
+                {
+                    var go = t.gameObject;
+                    if (!go.activeInHierarchy) continue;
+                    string n = go.name.ToLowerInvariant();
+                    if (!n.Contains("head") || n.Contains("headtop")) continue;
+                    if (go.GetComponent<MeshRenderer>() == null) continue;
+                    if (go.GetComponent<NuketownWatcher>() != null) continue;
+                    go.AddComponent<NuketownWatcher>();
+                    watchers++;
+                }
+            }
+
+            int walls = 0, weak = 0, solid = 0;
+            if (WallEffects.Value || WallBreach.Value || WallDestruction.Value)
+            {
+                foreach (var t in LevelTransforms())
+                {
+                    var go = t.gameObject;
+                    if (!go.activeInHierarchy) continue;
+                    var mr = go.GetComponent<MeshRenderer>();
+                    if (mr == null) continue;
+                    if (go.GetComponent<Collider>() == null) continue;
+                    if (go.GetComponent<NuketownBreakable>() != null) continue;
+                    if (go.GetComponent<NuketownWall>() != null) continue;
+                    if (go.GetComponentInParent<Rigidbody>() != null) continue;
+                    string key = KeyFor(t, mr);
+                    if (IsVehicle(key) || IsWindow(key)) continue;
+                    // a prop that comes down on its own (a door, a painting, a mannequin...) keeps
+                    // its bullet marks but never shatters or wears the drywall surface: its own
+                    // come-down decides what happens when it is damaged enough
+                    bool comeDown = go.GetComponent<NuketownHinged>() != null ||
+                                    go.GetComponent<NuketownKnockable>() != null;
+                    var w = go.AddComponent<NuketownWall>();
+                    var size = mr.bounds.size;
+                    float maxDim = Mathf.Max(size.x, Mathf.Max(size.y, size.z));
+                    w.Breakable = !comeDown && maxDim <= 10f;
+                    w.Health = WallHealth.Value * Mathf.Clamp(maxDim / 4f, 0.5f, 3f);
+                    w.DamagePerHit = DamagePerHit.Value;
+                    w.Effects = WallEffects.Value;
+                    w.Breach = WallBreach.Value && !comeDown;
+                    w.Destruction = WallDestruction.Value && !comeDown;
+                    w.Weak = IsWeakMaterial(key);
+                    w.Rend = mr;
+                    NuketownPlugin.RegisterWall(w);
+                    if (w.Weak) weak++;
+                    else solid++;
+                    walls++;
+                }
+            }
+
             CountLattices = lattices;
             CountWindows = windows;
             CountVehicles = vehicles;
             CountProps = props;
+            CountWatchers = watchers;
+            CountWalls = walls;
+            CountHinged = hinged;
+            CountKnockables = knockables;
             Mod.Log.Info("Nuketown features: " + lattices + " climbable lattice(s) (grab layer " +
                          InteractionTriggerLayer + " " + LayerMask.LayerToName(InteractionTriggerLayer) + "), " +
                          windows + " breakable window(s), " + vehicles + " vehicle(s) with " + parts + " parts (" +
                          leftWhole + " left whole: the truck and the school bus), " +
-                         props + " loose prop(s) made physical (" + propBreaks + " breakable).");
+                         props + " loose prop(s) made physical (" + propBreaks + " breakable), " +
+                         hinged + " hinged prop(s) (doors, paintings, curtains), " +
+                         knockables + " knockable prop(s) (mannequins, books, gutters, hedges, ...), " +
+                         watchers + " watching mannequin head(s), " +
+                         walls + " bullet-reactive map piece(s) (" + weak + " weak, " + solid +
+                         " solid, the hole shader is " + (HoleShader != null ? "on" : "off") + ").");
+
+            // the fun spawns' barrels may be placed a moment after the build: look for them
+            if (ExplosiveBarrels.Value)
+                StartCoroutine(BarrelWatch());
+            if (NukeButton.Value)
+                SetupNukeButton();
+            if (SoftBounds.Value)
+                StartCoroutine(SoftBoundsWatch());
 
             if (ScreenSky.Value)
                 SetupScreenSky();
@@ -397,6 +645,7 @@ namespace Gratta.NuketownFeatures
                     return;
                 }
                 var material = new Material(shader) { name = "Nuketown Screen Sky" };
+                ScreenSkyMaterial = material;
                 material.SetColor("_Color", Color.white);
                 material.SetFloat("_Fog", 1f);
                 material.SetFloat("_Rotation", 0f);
@@ -415,6 +664,14 @@ namespace Gratta.NuketownFeatures
                     if (mr.gameObject.GetComponent<FakeSky>() == null)
                         mr.gameObject.AddComponent<FakeSky>();
                     swappedScreens.Add(mr);
+                    if (BreakableScreens.Value && mr.gameObject.GetComponent<NuketownBreakable>() == null)
+                    {
+                        var b = mr.gameObject.AddComponent<NuketownBreakable>();
+                        b.Health = 1f;
+                        b.DamagePerHit = DamagePerHit.Value;
+                        var go = mr.gameObject;
+                        b.OnBreak += () => BreakScreen(go);
+                    }
                 }
                 Mod.Log.Info("Nuketown screens: " + swappedScreens.Count + " surface(s) draw the " +
                     (cube != null ? "level's sky" : "fake skybox") + " (the game's own shader and script).");
@@ -728,6 +985,21 @@ namespace Gratta.NuketownFeatures
             return false;
         }
 
+        /// <summary>Materials a bullet cuts a see-through hole in: wood, plaster and the like.
+        /// Everything over a hard substrate (concrete, brick, metal) only chips.</summary>
+        static readonly string[] StrongTokens =
+        {
+            "concrete", "crete", "brick", "stone", "rock", "metal", "steel", "tile", "asphalt",
+            "road", "blacktop", "ibeam", "i-beam", "iron", "cement", "granite", "marble",
+        };
+
+        internal static bool IsWeakMaterial(string key)
+        {
+            for (int i = 0; i < StrongTokens.Length; i++)
+                if (key.Contains(StrongTokens[i])) return false;
+            return true;
+        }
+
         static readonly string[] WindowTokens =
         {
             "window_uban", "glass01", "glass",
@@ -778,6 +1050,119 @@ namespace Gratta.NuketownFeatures
             return ContainsAny(key, LoosePropTokens);
         }
 
+        // ---- the props that come down when they are damaged enough ----
+        //
+        // The level names props after their source entity (prop_static_22283), so what a prop IS
+        // has to come from its mesh and its materials too (KeyFor): the mesh names carry the
+        // model path (inferno_door_single_model, wood_fence_door_model, picture1.smd, ...) and
+        // the materials carry the prop texture name (inferno_single_door, picture1, ...).
+
+        /// <summary>Doors: they hang on their hinges and fall off when damaged enough.</summary>
+        static readonly string[] DoorTokens =
+        {
+            "inferno_door_single", "inferno_single_door", "wood_fence_door",
+        };
+
+        /// <summary>Paintings: the first hit knocks them askew, the next one drops them.</summary>
+        static readonly string[] PaintingTokens =
+        {
+            "picture1_static", "picture2_static", "picture3_static",
+            "inferno_paintings", "inferno_painting",
+            "picture1", "picture2", "picture3",
+        };
+
+        /// <summary>Curtains: shot, they tear off their rod and fall.</summary>
+        static readonly string[] CurtainTokens =
+        {
+            "inferno_curtain", "survival_curtain",
+        };
+
+        /// <summary>Fence gates: they hang too, and come off like a door.</summary>
+        static readonly string[] GateTokens =
+        {
+            "chainlink_fence_gate", "fence_gate", "chainlink_fence",
+        };
+
+        /// <summary>Mannequins: shot enough, they topple over.</summary>
+        static readonly string[] MannequinTokens =
+        {
+            "mp_nuked_manne", "mannequin", "manneq_",
+        };
+
+        /// <summary>Book stacks: shot, the books scatter.</summary>
+        static readonly string[] BookTokens =
+        {
+            "books01", "books02", "books03", "books07", "books08", "books09", "books10",
+            "interiors_books", "campus_books",
+        };
+
+        /// <summary>Gutters: shot, they let go of the wall and drop.</summary>
+        static readonly string[] GutterTokens = { "survival_gutter" };
+
+        /// <summary>Hedges: shot, they burst into leaves.</summary>
+        static readonly string[] HedgeTokens =
+        {
+            "urban_hedge", "foliage_hedge", "hedge_boxy", "hedges_alpha",
+        };
+
+        /// <summary>Vines: shot, they let go and drop.</summary>
+        static readonly string[] VineTokens = { "urban_vine" };
+
+        /// <summary>Antennas: shot, they topple.</summary>
+        static readonly string[] AntennaTokens = { "antenna" };
+
+        /// <summary>Light poles: shot, they spark and topple.</summary>
+        static readonly string[] PoleTokens = { "light_pole", "lampost" };
+
+        /// <summary>Transformers: shot, they short out with sparks and fall.</summary>
+        static readonly string[] TransformerTokens = { "substation_transformer", "current_transformer" };
+
+        /// <summary>Door handles: shot, they pop off.</summary>
+        static readonly string[] HandleTokens = { "door_handle" };
+
+        /// <summary>The roof vent: shot, it spins off.</summary>
+        static readonly string[] VentTokens = { "roofvent", "roof_vent" };
+
+        /// <summary>What kind of come-down a prop gets, by its key; null when it is not one.</summary>
+        static string ComeDownKind(string key)
+        {
+            if (ContainsAny(key, DoorTokens)) return "door";
+            if (ContainsAny(key, PaintingTokens)) return "painting";
+            if (ContainsAny(key, CurtainTokens)) return "curtain";
+            if (ContainsAny(key, GateTokens)) return "gate";
+            if (ContainsAny(key, MannequinTokens)) return "mannequin";
+            if (ContainsAny(key, BookTokens)) return "books";
+            if (ContainsAny(key, GutterTokens)) return "gutter";
+            if (ContainsAny(key, HedgeTokens)) return "hedge";
+            if (ContainsAny(key, VineTokens)) return "vine";
+            if (ContainsAny(key, AntennaTokens)) return "antenna";
+            if (ContainsAny(key, PoleTokens)) return "pole";
+            if (ContainsAny(key, TransformerTokens)) return "transformer";
+            if (ContainsAny(key, HandleTokens)) return "handle";
+            if (ContainsAny(key, VentTokens)) return "vent";
+            return null;
+        }
+
+        /// <summary>True for the kinds that hang and fall (the HingedProps switch).</summary>
+        static bool IsHanging(string kind)
+        {
+            return kind == "door" || kind == "painting" || kind == "curtain" || kind == "gate";
+        }
+
+        /// <summary>The nearest ancestor that already carries T (not the object itself), so a
+        /// part of a prop that comes down can forward its hits to the root.</summary>
+        static T FindUp<T>(Transform t) where T : Component
+        {
+            var p = t.parent;
+            while (p != null)
+            {
+                var c = p.GetComponent<T>();
+                if (c != null) return c;
+                p = p.parent;
+            }
+            return null;
+        }
+
         /// <summary>Makes one loose prop a physics object: a dynamic body with a collider it can
         /// move with, and - when GrabbableProps is on - the game's own grab setup (Interactable +
         /// Throwable + a hover collider on the interaction layer, the same the lattices use).
@@ -815,28 +1200,7 @@ namespace Gratta.NuketownFeatures
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
 
                 if (GrabbableProps.Value)
-                {
-                    var inter = go.AddComponent<Interactable>();
-                    inter.grabAllowed = true;
-
-                    var throwable = go.AddComponent<Throwable>();
-                    throwable.responsiveness = 1f;
-                    throwable.throwVelocityMultiplier = 1f;
-                    throwable.autoDropDistance = 1.5f;
-                    throwable.canBeMelee = false;
-                    throwable.distantGrabbable = false;
-
-                    // the hover volume on the interaction layer, as the lattices use: the hand's
-                    // hover sphere only looks at that layer, and it never blocks the hand
-                    float scale = Mathf.Max(0.0001f, go.transform.lossyScale.magnitude / 1.732f);
-                    var hover = new GameObject("grab collider");
-                    hover.layer = InteractionTriggerLayer;
-                    hover.transform.SetParent(go.transform, false);
-                    var hb = hover.AddComponent<BoxCollider>();
-                    hb.center = mb.center;
-                    hb.size = mb.size + Vector3.one * (0.12f / scale);
-                    hb.isTrigger = true;
-                }
+                    AddGrabSetup(go, mb);
 
                 // and it breaks when shot or hit enough: the object goes away with a little burst of
                 // dust. The bigger the prop, the more it takes: its health is multiplied by its size
@@ -854,6 +1218,183 @@ namespace Gratta.NuketownFeatures
                 Mod.Log.Warning("Nuketown props: " + go.name + " could not become physical: " + e.Message);
                 return false;
             }
+        }
+
+        /// <summary>The game's own grab setup on a physics prop: Interactable + Throwable + a
+        /// hover collider on the interaction layer, the same the lattices use. The hover volume
+        /// is a padded box, so a hand hovering near the prop can take it.</summary>
+        internal static void AddGrabSetup(GameObject go, Bounds mb)
+        {
+            if (go.GetComponent<Interactable>() == null)
+            {
+                var inter = go.AddComponent<Interactable>();
+                inter.grabAllowed = true;
+            }
+            if (go.GetComponent<Throwable>() == null)
+            {
+                var throwable = go.AddComponent<Throwable>();
+                throwable.responsiveness = 1f;
+                throwable.throwVelocityMultiplier = 1f;
+                throwable.autoDropDistance = 1.5f;
+                throwable.canBeMelee = false;
+                throwable.distantGrabbable = false;
+            }
+            if (go.transform.Find("grab collider") != null) return;
+
+            // the hover volume on the interaction layer, as the lattices use: the hand's
+            // hover sphere only looks at that layer, and it never blocks the hand
+            float scale = Mathf.Max(0.0001f, go.transform.lossyScale.magnitude / 1.732f);
+            var hover = new GameObject("grab collider");
+            hover.layer = InteractionTriggerLayer;
+            hover.transform.SetParent(go.transform, false);
+            var hb = hover.AddComponent<BoxCollider>();
+            hb.center = mb.center;
+            hb.size = mb.size + Vector3.one * (0.12f / scale);
+            hb.isTrigger = true;
+        }
+
+        /// <summary>Attaches the come-down behaviour to one prop, by the kind ComeDownKind read
+        /// from its key: a door, a painting, a curtain or a gate hangs and falls; anything else
+        /// is knocked about in the style its kind asks for. False when the prop is a part of one
+        /// that already carries a come-down (its hits are forwarded to the root instead).</summary>
+        bool AttachComeDown(Transform t, string kind)
+        {
+            var go = t.gameObject;
+
+            // a mannequin is assembled from parts (a body, a head, arms) that sit under one
+            // root object (mp_nuked_female_01, Manaqiuen, Male01, ...): the whole root comes
+            // down, so its parts move together instead of one part floating away
+            Transform fallT = t;
+            if (kind == "mannequin")
+            {
+                var p = t.parent;
+                if (p != null && p.parent != null &&
+                    !p.name.StartsWith("prop_", StringComparison.OrdinalIgnoreCase))
+                    fallT = p;
+            }
+
+            var rootH = FindUp<NuketownHinged>(fallT);
+            var rootK = FindUp<NuketownKnockable>(fallT);
+            if (fallT != t)
+            {
+                var ownH = fallT.GetComponent<NuketownHinged>();
+                if (ownH != null) rootH = ownH;
+                var ownK = fallT.GetComponent<NuketownKnockable>();
+                if (ownK != null) rootK = ownK;
+            }
+            if (rootH != null || rootK != null)
+            {
+                // a part of a prop that already comes down: it moves with its root, and its own
+                // hits count against the root's health
+                if (rootH != null)
+                {
+                    var part = go.AddComponent<NuketownHinged>();
+                    part.Root = rootH;
+                }
+                else
+                {
+                    var part = go.AddComponent<NuketownKnockable>();
+                    part.Root = rootK;
+                }
+                return false;
+            }
+
+            if (IsHanging(kind))
+            {
+                var h = go.AddComponent<NuketownHinged>();
+                h.Kind = kind;
+                h.DamagePerHit = DamagePerHit.Value;
+                h.Hinge = kind == "door" || kind == "gate";
+                h.Tilt = kind == "painting";
+                switch (kind)
+                {
+                    case "door":
+                        h.Health = Mathf.Max(100f, PropHealth.Value * 4f);
+                        h.Sound = WoodDebrisSound;
+                        h.Push = 1.1f;
+                        break;
+                    case "gate":
+                        h.Health = Mathf.Max(100f, PropHealth.Value * 4f);
+                        h.Sound = MetalDebrisSound;
+                        h.Push = 1.1f;
+                        break;
+                    case "painting":
+                        h.Health = Mathf.Max(50f, PropHealth.Value * 0.67f);
+                        h.Sound = WoodDebrisSound;
+                        h.Push = 0.8f;
+                        break;
+                    case "curtain":
+                        h.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                        h.Push = 0.4f;
+                        break;
+                }
+                return true;
+            }
+
+            var k = fallT.gameObject.AddComponent<NuketownKnockable>();
+            k.DamagePerHit = DamagePerHit.Value;
+            switch (kind)
+            {
+                case "mannequin":
+                    k.Kind = KnockStyle.Topple;
+                    k.Health = Mathf.Max(100f, PropHealth.Value * 1.34f);
+                    k.Sound = ConcreteDebrisSound;
+                    k.Push = 1.4f;
+                    break;
+                case "books":
+                    k.Kind = KnockStyle.Scatter;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    k.Sound = WoodDebrisSound;
+                    k.Push = 1.6f;
+                    break;
+                case "gutter":
+                    k.Kind = KnockStyle.Drop;
+                    k.Health = Mathf.Max(50f, PropHealth.Value * 0.67f);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 0.4f;
+                    break;
+                case "hedge":
+                    k.Kind = KnockStyle.Burst;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    break;
+                case "vine":
+                    k.Kind = KnockStyle.Drop;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    k.Push = 0.3f;
+                    break;
+                case "antenna":
+                    k.Kind = KnockStyle.Topple;
+                    k.Health = Mathf.Max(50f, PropHealth.Value);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.5f;
+                    break;
+                case "pole":
+                case "transformer":
+                    k.Kind = KnockStyle.Sparks;
+                    k.Health = Mathf.Max(100f, PropHealth.Value * 1.34f);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.2f;
+                    break;
+                case "handle":
+                    k.Kind = KnockStyle.Scatter;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.4f;
+                    break;
+                case "vent":
+                    k.Kind = KnockStyle.Scatter;
+                    k.Health = Mathf.Max(50f, PropHealth.Value);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.4f;
+                    break;
+            }
+            if (fallT != t)
+            {
+                // the part that was hit forwards its hits to the root
+                var part = go.AddComponent<NuketownKnockable>();
+                part.Root = k;
+            }
+            return true;
         }
 
         /// <summary>Groups objects whose positions are within reach of each other: one vehicle is
@@ -940,6 +1481,7 @@ namespace Gratta.NuketownFeatures
                 bool game = SpawnExplosionVfx(pos);
                 SpawnBurst(pos);
                 Flash(pos, game ? 8f : 16f, game ? 0.4f : 0.6f);
+                BlastWalls(pos, 7f);
 
                 // and the wreck stays: black, smoking
                 Blacken(parts);
@@ -1166,7 +1708,19 @@ namespace Gratta.NuketownFeatures
         }
 
         /// <summary>A little burst of dust when a prop is destroyed, sized to the prop.</summary>
-        void SpawnPropBurst(Vector3 pos, float scale)
+        internal void SpawnPropBurst(Vector3 pos, float scale)
+        {
+            SpawnPuff(pos, scale, new Color(0.62f, 0.58f, 0.5f, 0.7f), 16);
+        }
+
+        /// <summary>A burst of leaves when a hedge is shot away.</summary>
+        internal void SpawnLeafBurst(Vector3 pos, float scale)
+        {
+            SpawnPuff(pos, scale, new Color(0.28f, 0.45f, 0.2f, 0.85f), 30);
+        }
+
+        /// <summary>A puff of particles in a colour, sized to the prop (dust, leaves).</summary>
+        void SpawnPuff(Vector3 pos, float scale, Color tint, int count)
         {
             try
             {
@@ -1183,14 +1737,14 @@ namespace Gratta.NuketownFeatures
                 main.startLifetime = new ParticleSystem.MinMaxCurve(0.5f, 1.1f);
                 main.startSpeed = new ParticleSystem.MinMaxCurve(1.2f * scale, 2.6f * scale);
                 main.startSize = new ParticleSystem.MinMaxCurve(0.12f * scale, 0.3f * scale);
-                main.startColor = new Color(0.62f, 0.58f, 0.5f, 0.7f);
+                main.startColor = tint;
                 main.maxParticles = 40;
                 main.gravityModifier = 0.25f;
                 main.simulationSpace = ParticleSystemSimulationSpace.World;
                 var emission = ps.emission;
                 emission.enabled = true;
                 emission.rateOverTime = 0f;
-                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 16) });
+                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)count) });
                 var shape = ps.shape;
                 shape.enabled = true;
                 shape.shapeType = ParticleSystemShapeType.Sphere;
@@ -1224,6 +1778,131 @@ namespace Gratta.NuketownFeatures
             catch (Exception e)
             {
                 Mod.Log.Warning("Nuketown prop burst: " + e.Message);
+            }
+        }
+
+        /// <summary>A short shower of sparks, for an electrical prop shorting out (a transformer,
+        /// a light pole): fast, bright, and it falls.</summary>
+        internal void Sparks(Vector3 pos, float scale)
+        {
+            try
+            {
+                var go = new GameObject("Nuketown sparks");
+                go.transform.position = pos;
+                go.AddComponent<NuketownTimed>().Life = 3f;
+
+                var kp = go.AddComponent<ParticleSystem>();
+                var km = kp.main;
+                km.loop = false;
+                km.playOnAwake = false;
+                km.duration = 0.2f;
+                km.startLifetime = 0.7f;
+                km.startSpeed = 8f * Mathf.Clamp(scale * 0.8f, 0.6f, 1.6f);
+                km.startSize = 0.08f;
+                km.startColor = new Color(1f, 0.85f, 0.45f, 1f);
+                km.maxParticles = 60;
+                km.gravityModifier = 1.2f;
+                km.simulationSpace = ParticleSystemSimulationSpace.World;
+                var ke = kp.emission;
+                ke.enabled = true;
+                ke.rateOverTime = 0f;
+                ke.SetBursts(new[] { new ParticleSystem.Burst(0f, 30) });
+                var ks = kp.shape;
+                ks.enabled = true;
+                ks.shapeType = ParticleSystemShapeType.Sphere;
+                ks.radius = 0.3f;
+                var kc = kp.colorOverLifetime;
+                kc.enabled = true;
+                var kg = new Gradient();
+                kg.SetKeys(
+                    new[] { new GradientColorKey(new Color(1f, 0.9f, 0.6f), 0f), new GradientColorKey(new Color(1f, 0.4f, 0.1f), 1f) },
+                    new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0f, 1f) });
+                kc.color = new ParticleSystem.MinMaxGradient(kg);
+                var kr = go.GetComponent<ParticleSystemRenderer>();
+                if (kr != null)
+                {
+                    kr.renderMode = ParticleSystemRenderMode.Stretch;
+                    kr.velocityScale = 0.12f;
+                    kr.lengthScale = 2f;
+                    var mat = FireMaterial();
+                    if (mat != null) kr.material = mat;
+                    kr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    kr.receiveShadows = false;
+                }
+                kp.Play();
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warning("Nuketown sparks: " + e.Message);
+            }
+        }
+
+        /// <summary>The combined world bounds of a prop's renderers: a prop can be several parts
+        /// (a mannequin's body, head and arms; a door's leaf and end piece; a whole mannequin
+        /// under a root object that has no renderer of its own).</summary>
+        internal static Bounds BoundsOf(GameObject go)
+        {
+            Bounds b = new Bounds(go.transform.position, Vector3.zero);
+            bool any = false;
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                if (r == null) continue;
+                if (!any)
+                {
+                    b = r.bounds;
+                    any = true;
+                }
+                else b.Encapsulate(r.bounds);
+            }
+            if (!any) b = new Bounds(go.transform.position, Vector3.one);
+            return b;
+        }
+
+        /// <summary>Turns a prop into a physics object and pushes it: what happens when a door
+        /// comes off its hinges, a painting drops, or a knocked prop topples, drops or scatters.
+        /// Every collider of the prop (its own and its parts') is made convex so one body can
+        /// carry them all, the watchers stop, and the prop can be grabbed afterwards.</summary>
+        internal static void MakeFall(GameObject go, Vector3 point, Vector3 normal, float push, float down,
+                                      string sound, float burstScale)
+        {
+            try
+            {
+                foreach (var c in go.GetComponentsInChildren<Collider>())
+                    if (c is MeshCollider mc) mc.convex = true;
+                foreach (var w in go.GetComponentsInChildren<NuketownWatcher>()) w.enabled = false;
+
+                var rb = go.GetComponent<Rigidbody>();
+                if (rb == null) rb = go.AddComponent<Rigidbody>();
+                Bounds b = BoundsOf(go);
+                float volume = Mathf.Abs(b.size.x * b.size.y * b.size.z);
+                rb.mass = Mathf.Clamp(volume * 30f, 1f, 40f);
+                rb.linearDamping = 0.08f;
+                rb.angularDamping = 0.12f;
+                rb.interpolation = RigidbodyInterpolation.Interpolate;
+                rb.collisionDetectionMode = CollisionDetectionMode.Continuous;
+
+                // the push comes from where it was hit: away from the surface (a door off its
+                // hinges, a painting off the wall) and a little down, so it falls
+                Vector3 dir = normal.sqrMagnitude > 0.01f ? normal.normalized : -go.transform.forward;
+                Vector3 impulse = (dir * push + Vector3.down * down) * rb.mass * 1.4f;
+                rb.AddForceAtPosition(impulse, point, ForceMode.Impulse);
+
+                if (!string.IsNullOrEmpty(sound)) PlayGameSound(sound, point);
+                if (burstScale > 0f) I.SpawnPropBurst(point, burstScale);
+
+                if (GrabbableProps.Value)
+                {
+                    var mf = go.GetComponent<MeshFilter>();
+                    Bounds mb = mf != null && mf.sharedMesh != null
+                        ? mf.sharedMesh.bounds
+                        : new Bounds(Vector3.zero, Vector3.one);
+                    AddGrabSetup(go, mb);
+                }
+                if (go.GetComponent<NuketownFall>() == null) go.AddComponent<NuketownFall>();
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Error("Nuketown fall: " + e);
             }
         }
 
@@ -1458,7 +2137,7 @@ namespace Gratta.NuketownFeatures
 
         /// <summary>Plays one of the game's own sounds at a point, through the game's sound system
         /// (its mixer, the sound effects volume setting). The first failure is logged once.</summary>
-        static void PlayGameSound(string id, Vector3 pos)
+        internal static void PlayGameSound(string id, Vector3 pos)
         {
             try
             {
@@ -1479,7 +2158,7 @@ namespace Gratta.NuketownFeatures
             }
         }
 
-        static void Flash(Vector3 pos, float intensity, float life)
+        internal static void Flash(Vector3 pos, float intensity, float life)
         {
             var go = new GameObject("nuketown flash");
             go.transform.position = pos;
@@ -1492,6 +2171,486 @@ namespace Gratta.NuketownFeatures
             f.Intensity = intensity;
             f.Life = life;
         }
+
+        // ---- the fun bits (menu Nuketown > Add Fun Spawns) ----
+
+        /// <summary>A car's first hit: the game's own alarm sound, and two amber lights blink at
+        /// the car's top for a few seconds.</summary>
+        void AlarmVehicle(Vector3 at)
+        {
+            try
+            {
+                PlayGameSound(CarAlarmSound, at);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    var go = new GameObject("nuketown alarm light");
+                    go.transform.position = at + new Vector3(side * 0.8f, 1.15f, 0f);
+                    var l = go.AddComponent<Light>();
+                    l.type = LightType.Point;
+                    l.range = 14f;
+                    l.intensity = 3.5f;
+                    l.color = new Color(1f, 0.72f, 0.25f);
+                    go.AddComponent<NuketownBlinker>().Life = 5f;
+                }
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warning("Nuketown alarm: " + e.Message);
+            }
+        }
+
+        /// <summary>Looks for the fun spawns' orange barrels for a while (the game places the
+        /// level's items as it builds), and makes each one explosive: shot enough, it goes up in
+        /// the game's own explosion with the mod's fireball, and takes its neighbours with it.</summary>
+        IEnumerator BarrelWatch()
+        {
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                int found = AttachBarrels();
+                if (found > 0)
+                {
+                    CountBarrels = found;
+                    Mod.Log.Info("Nuketown barrels: " + found + " barrel(s) are explosive.");
+                    yield break;
+                }
+                yield return new WaitForSeconds(0.5f);
+            }
+        }
+
+        int AttachBarrels()
+        {
+            int n = 0;
+            var scene = SceneManager.GetActiveScene();
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name.IndexOf("metalbarrel", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var go = t.gameObject;
+                    if (go.GetComponent<NuketownBreakable>() != null) continue;
+                    var b = go.AddComponent<NuketownBreakable>();
+                    b.Health = 100f;
+                    b.DamagePerHit = DamagePerHit.Value;
+                    var at = go.transform.position;
+                    b.OnBreak += () => BreakBarrel(go, at);
+                    n++;
+                }
+            return n;
+        }
+
+        void BreakBarrel(GameObject go, Vector3 at)
+        {
+            PlayGameSound(VehicleExplosionSound, at);
+            SpawnExplosionVfx(at);
+            SpawnBurst(at);
+            Flash(at, 8f, 0.6f);
+            BlastWalls(at, 6f);
+            // the blast takes the barrels next to it with it
+            foreach (var b in Resources.FindObjectsOfTypeAll<NuketownBreakable>())
+            {
+                if (b == null || b.Broken || b.gameObject == go) continue;
+                if (!b.gameObject.scene.IsValid()) continue;
+                if (Vector3.Distance(b.transform.position, at) > 6f) continue;
+                b.Hurt(200f);
+            }
+            if (go != null) Destroy(go);
+        }
+
+        /// <summary>The TV screen's break: a shower of sparks, the glass sound, and the screen
+        /// goes dark (a copy of its own material with the colours turned down).</summary>
+        void BreakScreen(GameObject go)
+        {
+            try
+            {
+                var at = go.transform.position;
+                PlayGameSound(GlassShardSound, at);
+                SpawnPropBurst(at, 1.6f);
+                var mr = go.GetComponent<MeshRenderer>();
+                if (mr == null) return;
+                var mats = mr.sharedMaterials;
+                Material dead = null;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    if (mats[i] == null || !IsScreenName(mats[i].name)) continue;
+                    if (dead == null)
+                    {
+                        dead = new Material(mats[i]) { name = "Nuketown dead screen" };
+                        if (dead.HasProperty("_Color")) dead.SetColor("_Color", new Color(0.02f, 0.02f, 0.02f));
+                        if (dead.HasProperty("_BaseColor")) dead.SetColor("_BaseColor", new Color(0.02f, 0.02f, 0.02f));
+                        if (dead.HasProperty("_Cubemap")) dead.SetTexture("_Cubemap", null);
+                    }
+                    mats[i] = dead;
+                }
+                mr.sharedMaterials = mats;
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warning("Nuketown screens: " + e.Message);
+            }
+        }
+
+        /// <summary>The hidden red button on the TV stand: a small cube the player can shoot or
+        /// punch. It starts the nuke.</summary>
+        void SetupNukeButton()
+        {
+            try
+            {
+                var stand = FindRoot("TvStand");
+                if (stand == null)
+                {
+                    Mod.Log.Warning("Nuketown nuke: the TV stand was not found; no button.");
+                    return;
+                }
+                var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                go.name = "Nuketown nuke button";
+                go.layer = stand.layer;
+                go.transform.SetParent(stand.transform, false);
+                go.transform.position = stand.transform.position + new Vector3(0.3f, 0.95f, 0f);
+                go.transform.localScale = new Vector3(0.1f, 0.06f, 0.1f);
+                var mr = go.GetComponent<MeshRenderer>();
+                if (mr != null)
+                {
+                    var mat = Mod.Items.GameMaterial("Nuketown nuke button", null, null, null,
+                        new Color(0.75f, 0.06f, 0.06f));
+                    if (mat != null) mr.sharedMaterial = mat;
+                }
+                var b = go.AddComponent<NuketownBreakable>();
+                b.Health = 1f;
+                b.DamagePerHit = DamagePerHit.Value;
+                b.OnBreak += () => StartNuke(go.transform.position);
+                Mod.Log.Info("Nuketown nuke: the button stands at the TV stand (" +
+                             go.transform.position.ToString("F1") + ").");
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warning("Nuketown nuke: " + e.Message);
+            }
+        }
+
+        void StartNuke(Vector3 at)
+        {
+            if (nukeRunning) return;
+            nukeRunning = true;
+            StartCoroutine(NukeCountdown(at));
+        }
+
+        IEnumerator NukeCountdown(Vector3 at)
+        {
+            Mod.Log.Info("Nuketown nuke: the countdown started.");
+            PlayGameSound(CarAlarmSound, at);
+            for (int i = 6; i > 0; i--)
+            {
+                PlayGameSound(CountdownBeepSound, at);
+                yield return new WaitForSeconds(1f);
+            }
+            Vector3 center = MapCenter();
+            Mod.Log.Info("Nuketown nuke: the blast at " + center.ToString("F1") + ".");
+            PlayGameSound(BigBlastSound, center);
+            SpawnExplosionVfx(center);
+            SpawnBurst(center);
+            Flash(center, 60f, 1.4f);
+            BlastWalls(center, 40f);
+            BlastWalls(center + UnityEngine.Random.insideUnitSphere * 8f, 40f);
+            BlastWalls(center - UnityEngine.Random.insideUnitSphere * 8f, 40f);
+            yield return new WaitForSeconds(0.5f);
+            Flash(center, 30f, 2f);
+            int broken = 0;
+            foreach (var b in Resources.FindObjectsOfTypeAll<NuketownBreakable>())
+            {
+                if (b == null || b.Broken) continue;
+                if (!b.gameObject.scene.IsValid()) continue;
+                if (Vector3.Distance(b.transform.position, center) > 40f) continue;
+                b.Hurt(1e9f);
+                broken++;
+            }
+            Mod.Log.Info("Nuketown nuke: " + broken + " thing(s) went with it.");
+            yield return new WaitForSeconds(1.5f);
+            nukeRunning = false;
+        }
+
+        /// <summary>The middle of the map, from the bounds of everything the level draws.</summary>
+        static Vector3 MapCenter()
+        {
+            var root = FindRoot("Nuketown Map");
+            if (root == null) root = FindRoot("Nuketown Props");
+            if (root == null) return Vector3.zero;
+            var rs = root.GetComponentsInChildren<Renderer>(false);
+            if (rs.Length == 0) return root.transform.position;
+            var b = rs[0].bounds;
+            for (int i = 1; i < rs.Length; i++)
+                if (rs[i] != null) b.Encapsulate(rs[i].bounds);
+            return b.center;
+        }
+
+        // ---- the map reacts to bullets, and the map's bounds are soft ----
+
+        /// <summary>The game's thin drywall surface, for a wall's breach. Found once.</summary>
+        static SurfaceMaterialDef thinSurface;
+        static bool thinSurfaceTried;
+        internal static SurfaceMaterialDef ThinSurface()
+        {
+            if (thinSurface != null || thinSurfaceTried) return thinSurface;
+            thinSurfaceTried = true;
+            thinSurface = FindSurface("Drywall_6_35");
+            if (thinSurface == null)
+                Mod.Log.Warning("Nuketown walls: the game's thin surface was not found; walls stay solid.");
+            return thinSurface;
+        }
+
+        /// <summary>The game's "air" surface, for the invisible walls: bullets fly through.</summary>
+        static SurfaceMaterialDef airSurface;
+        static bool airSurfaceTried;
+        internal static SurfaceMaterialDef AirSurface()
+        {
+            if (airSurface != null || airSurfaceTried) return airSurface;
+            airSurfaceTried = true;
+            airSurface = FindSurface("Air");
+            if (airSurface == null)
+                Mod.Log.Warning("Nuketown bounds: the game's air surface was not found; bullets still stop at the walls.");
+            return airSurface;
+        }
+
+        static SurfaceMaterialDef FindSurface(string name)
+        {
+            try
+            {
+                foreach (var def in ContentLoadManager.GetAssetsOfType<SurfaceMaterialDef>())
+                {
+                    if (def == null) continue;
+                    if (def.name != null && def.name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return def;
+                }
+            }
+            catch (Exception e)
+            {
+                Mod.Log.Warning("Nuketown surfaces: " + e.Message);
+            }
+            return null;
+        }
+
+        /// <summary>The invisible walls the map's author added: bullets fly through them (the
+        /// game's "air" surface) and thrown things pass (the walls ignore every rigidbody that is
+        /// not an enemy), while the player and the enemies are still kept in.</summary>
+        IEnumerator SoftBoundsWatch()
+        {
+            var root = FindRoot("InvisableWalls");
+            if (root == null) root = FindRoot("InvisibleWalls");
+            if (root == null)
+            {
+                Mod.Log.Info("Nuketown bounds: no invisible walls were found.");
+                yield break;
+            }
+            var walls = new List<Collider>();
+            foreach (var c in root.GetComponentsInChildren<Collider>(true))
+                if (c != null) walls.Add(c);
+            CountSoftWalls = walls.Count;
+            if (walls.Count == 0) yield break;
+
+            var air = AirSurface();
+            int dressed = 0;
+            if (air != null)
+                foreach (var c in walls)
+                {
+                    var sm = c.GetComponent<SurfaceMaterial>();
+                    if (sm == null || sm.Def == air) continue;
+                    sm.Def = air;
+                    dressed++;
+                }
+            Mod.Log.Info("Nuketown bounds: " + walls.Count + " invisible wall(s), " + dressed +
+                         " dressed as air (bullets fly through).");
+
+            var seen = new HashSet<int>();
+            var wait = new WaitForSeconds(1.5f);
+            while (root != null)
+            {
+                int n = 0;
+                foreach (var rb in FindObjectsByType<Rigidbody>(FindObjectsSortMode.None))
+                {
+                    if (rb == null) continue;
+                    if (!seen.Add(rb.GetInstanceID())) continue;
+                    if (rb.GetComponentInParent<Sosig>() != null) continue;
+                    foreach (var c in rb.GetComponentsInChildren<Collider>())
+                    {
+                        if (c == null) continue;
+                        foreach (var w in walls)
+                            if (w != null) Physics.IgnoreCollision(c, w);
+                    }
+                    if (++n % 40 == 0) yield return null;
+                }
+                yield return wait;
+            }
+        }
+
+        // ---- the wall pieces, for the cut that goes through a wall ----
+
+        /// <summary>Every wall piece of the level, so a hole punched in one can cut the pieces
+        /// right behind the hit and nowhere else.</summary>
+        static readonly List<NuketownWall> wallPieces = new List<NuketownWall>();
+
+        internal static void RegisterWall(NuketownWall wall)
+        {
+            if (wall != null && !wallPieces.Contains(wall)) wallPieces.Add(wall);
+        }
+
+        internal static void UnregisterWall(NuketownWall wall)
+        {
+            wallPieces.Remove(wall);
+        }
+
+        /// <summary>Extends a cut made in one piece to the pieces around the hit: the wall's
+        /// other face, or the layer right behind it, so the hole really goes through. Only
+        /// pieces whose bounds meet the cut's small cylinder are asked, and each piece's own
+        /// material cuts exactly what lies inside the cylinder - so a wall farther away, or one
+        /// the bullet never reached, is never touched.</summary>
+        internal static void CutNearbyWalls(NuketownWall hit, Vector3 point, Vector3 normal, float size, float seed, bool jagged)
+        {
+            if (HoleShader == null) return;
+            float reach = size * 0.75f + 0.55f;      // the cut reaches 0.5 m into the wall
+            float reachSq = reach * reach;
+            for (int i = wallPieces.Count - 1; i >= 0; i--)
+            {
+                var w = wallPieces[i];
+                if (w == null) { wallPieces.RemoveAt(i); continue; }
+                if (w == hit) continue;
+                var rend = w.Rend;
+                if (rend == null) continue;
+                if (rend.bounds.SqrDistance(point) > reachSq) continue;
+                w.NeighborCut(point, normal, size, seed, jagged);
+            }
+        }
+
+        // ---- what a round does to the walls ----
+
+        /// <summary>True when the round is hot: it carries an ignition chance (incendiary).</summary>
+        internal static bool Hot(in HitSummary hit)
+        {
+            return hit.DamageSettings.IgnitionChance > 0f;
+        }
+
+        /// <summary>How big a hole a round makes, in meters across, and whether it is torn
+        /// (jagged): a rifle or pistol round punches a hole the size of the round itself, a
+        /// little wider and wider still when it expands - a clean circle. A shotgun (buckshot
+        /// or a slug) tears a big jagged one. The mass is the fallback when the shape cannot be
+        /// read.</summary>
+        internal static float HoleSize(in HitSummary hit, out bool jagged)
+        {
+            jagged = false;
+            float mm = 0f;
+            float expand = 1f;
+            bool shot = false;
+            try
+            {
+                var world = World.DefaultGameObjectInjectionWorld;
+                if (world != null && world.IsCreated)
+                {
+                    var em = world.EntityManager;
+                    var e = hit.Main.Instance;
+                    if (em.Exists(e))
+                    {
+                        var shape = em.GetComponentData<ProjectileShape>(e);
+                        mm = shape.ReferenceDiameter * 1000f;
+                        if (shape.IsExpanding) expand = 1.3f;
+                        if (shape.IsSpherical) shot = true;        // buckshot
+                        if (mm >= 15f) shot = true;                // a 12 or 20 gauge slug
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // the shape could not be read: the mass says roughly how big the round is
+            }
+            if (mm <= 0.1f)
+                mm = 45f * Mathf.Pow(Mathf.Max(0.0005f, hit.TotalMass), 1f / 3f);
+            if (shot)
+            {
+                jagged = true;
+                return Mathf.Clamp(mm * 0.007f, 0.05f, 0.15f);      // a 12 gauge: 11 cm across
+            }
+            return Mathf.Clamp(mm * 0.00075f * expand, 0.003f, 0.025f); // a 5.45: 4 mm, a .50: 9.5 mm
+        }
+
+        /// <summary>An explosion near the walls: shrapnel holes, burn marks and smoke on every
+        /// wall piece the blast can reach.</summary>
+        internal static void BlastWalls(Vector3 at, float radius)
+        {
+            try
+            {
+                for (int i = 0; i < 10; i++)
+                {
+                    var dir = UnityEngine.Random.onUnitSphere;
+                    if (dir.y < -0.5f) dir.y = -0.5f;
+                    RaycastHit hit;
+                    if (!Physics.Raycast(at, dir, out hit, radius, ~0, QueryTriggerInteraction.Ignore))
+                        continue;
+                    var wall = hit.collider != null ? hit.collider.GetComponentInParent<NuketownWall>() : null;
+                    if (wall == null) continue;
+                    wall.Blast(hit.point, hit.normal);
+                }
+            }
+            catch (Exception e)
+            {
+                Mod.Log.WarningOnce("blast walls", "Nuketown walls: a blast could not mark the walls: " + e.Message);
+            }
+        }
+
+        /// <summary>A small burst of smoke at a point (a hot round's or a blast's mark).</summary>
+        internal static void PuffSmoke(Vector3 at, float scale)
+        {
+            try
+            {
+                var go = new GameObject("nuketown puff");
+                go.transform.position = at;
+                var ps = go.AddComponent<ParticleSystem>();
+                var main = ps.main;
+                main.loop = false;
+                main.playOnAwake = false;
+                main.duration = 0.6f;
+                main.startLifetime = 2.2f;
+                main.startSpeed = 0.5f;
+                main.startSize = 0.35f * scale;
+                main.startColor = new Color(0.12f, 0.11f, 0.10f, 0.55f);
+                main.maxParticles = 40;
+                main.gravityModifier = -0.05f;
+                main.simulationSpace = ParticleSystemSimulationSpace.World;
+                var emission = ps.emission;
+                emission.enabled = true;
+                emission.rateOverTime = 0f;
+                emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)Mathf.Clamp(10f * scale, 4f, 24f)) });
+                var shape = ps.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Sphere;
+                shape.radius = 0.12f * scale;
+                var color = ps.colorOverLifetime;
+                color.enabled = true;
+                var gradient = new Gradient();
+                gradient.SetKeys(
+                    new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                    new[]
+                    {
+                        new GradientAlphaKey(0f, 0f),
+                        new GradientAlphaKey(0.8f, 0.15f),
+                        new GradientAlphaKey(0f, 1f),
+                    });
+                color.color = new ParticleSystem.MinMaxGradient(gradient);
+                var size = ps.sizeOverLifetime;
+                size.enabled = true;
+                size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 0.6f, 1f, 1.8f));
+                var renderer = go.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                {
+                    renderer.renderMode = ParticleSystemRenderMode.Billboard;
+                    var smoke = SmokeMaterial();
+                    if (smoke != null) renderer.material = smoke;
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+                }
+                go.AddComponent<NuketownTimed>().Life = 4f;
+                ps.Play();
+            }
+            catch (Exception e)
+            {
+                Mod.Log.WarningOnce("puff smoke", "Nuketown walls: a smoke puff failed: " + e.Message);
+            }
+        }
     }
 
     /// <summary>What a window or a vehicle part listens with: the game calls OnHit for bullets and
@@ -1502,6 +2661,10 @@ namespace Gratta.NuketownFeatures
         public float DamagePerHit = 50f;
         public bool Broken { get; private set; }
         public event Action OnBreak;
+
+        /// <summary>Every hit that lands, before the health is counted down (the car alarm
+        /// listens here).</summary>
+        public event Action OnDamaged;
 
         public void OnHit(in HitSummary hit)
         {
@@ -1516,6 +2679,14 @@ namespace Gratta.NuketownFeatures
         public void Hurt(float damage)
         {
             if (Broken || damage <= 0f) return;
+            try
+            {
+                OnDamaged?.Invoke();
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
             Health -= damage;
             if (Health > 0f) return;
             Broken = true;
@@ -1529,6 +2700,286 @@ namespace Gratta.NuketownFeatures
             }
         }
     }
+
+    /// <summary>How a knocked prop comes down.</summary>
+    public enum KnockStyle
+    {
+        /// <summary>Falls over: the hit's push tips it (mannequins, antennas).</summary>
+        Topple,
+        /// <summary>Lets go and drops (gutters, vines).</summary>
+        Drop,
+        /// <summary>Flies apart with the hit (books, handles, the roof vent).</summary>
+        Scatter,
+        /// <summary>Bursts where it is (a hedge's leaves) and is gone.</summary>
+        Burst,
+        /// <summary>Sparks and flashes (an electrical prop), then falls over.</summary>
+        Sparks,
+    }
+
+    /// <summary>A prop that hangs and comes down when damaged enough: a door (hits near its
+    /// hinge edges count HingeBonus times), a painting (the first hit knocks it askew, the next
+    /// drops it), a curtain or a gate. A part of the prop that carries one with Root set only
+    /// forwards its hits to the root, so a hit anywhere on the prop counts.</summary>
+    public class NuketownHinged : MonoBehaviour, IGetHit, IGetBluntHit
+    {
+        public float Health = 600f;
+        public float DamagePerHit = 50f;
+
+        /// <summary>Hits within this distance of a vertical edge count HingeBonus times.</summary>
+        public float HingeRange = 0.12f;
+        public float HingeBonus = 3f;
+
+        /// <summary>Doors and gates: the hinge edges matter. False for paintings and curtains.</summary>
+        public bool Hinge = true;
+
+        /// <summary>Paintings: the first hit knocks it askew instead of counting down.</summary>
+        public bool Tilt;
+
+        /// <summary>What it is (door, painting, curtain, gate), for the logs and the self-test.</summary>
+        public string Kind = "door";
+
+        /// <summary>The game sound it makes when it comes down.</summary>
+        public string Sound;
+
+        /// <summary>How hard it is pushed off, for the fall impulse.</summary>
+        public float Push = 1f;
+
+        /// <summary>Set on a part of the prop: its hits go to the root instead.</summary>
+        public NuketownHinged Root;
+
+        public bool Broken { get { return Root != null ? Root.Broken : broken; } }
+        public bool Tilted { get { return Root != null ? Root.Tilted : tilted; } }
+        public float Damage { get { return Root != null ? Root.Damage : damage; } }
+        public event Action OnFall;
+
+        bool broken;
+        bool tilted;
+        float damage;
+
+        public void OnHit(in HitSummary hit)
+        {
+            if (Root != null)
+            {
+                Root.HitFrom(hit);
+                return;
+            }
+            HitFrom(hit);
+        }
+
+        public void BluntHit(BluntHitSummary summary)
+        {
+            if (Root != null)
+            {
+                Root.Hurt(Root.DamagePerHit, summary.position, summary.normal);
+                return;
+            }
+            Hurt(DamagePerHit, summary.position, summary.normal);
+        }
+
+        /// <summary>One shot's worth of damage, with the hinge bonus when it landed near a hinge
+        /// edge (any pellet of a shell counts).</summary>
+        void HitFrom(in HitSummary hit)
+        {
+            float amount = DamagePerHit;
+            if (Hinge)
+            {
+                float best = HingeDistance(hit.AveragePoint);
+                var hits = hit.Hits;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    float d = HingeDistance(hits[i].Position);
+                    if (d < best) best = d;
+                }
+                if (best <= HingeRange) amount *= HingeBonus;
+            }
+            Hurt(amount, hit.AveragePoint, hit.AverageNormal);
+        }
+
+        /// <summary>How far a point is from the nearest hinge edge, in meters. The piece's
+        /// thinnest axis is its thickness, the longest is its height, so the hinges sit at the
+        /// two ends of the remaining (width) axis.</summary>
+        public float HingeDistance(Vector3 world)
+        {
+            Bounds b = MeshBounds();
+            int wide = WidthAxis(b);
+            Vector3 local = transform.InverseTransformPoint(world);
+            float a = local[wide] - b.min[wide];
+            float c = b.max[wide] - local[wide];
+            return Mathf.Min(a, c) * Mathf.Abs(transform.lossyScale[wide]);
+        }
+
+        /// <summary>The world point at the middle of a hinge edge (the self-test uses it).</summary>
+        public Vector3 HingePoint(bool left)
+        {
+            Bounds b = MeshBounds();
+            int wide = WidthAxis(b);
+            Vector3 local = b.center;
+            local[wide] = left ? b.min[wide] : b.max[wide];
+            return transform.TransformPoint(local);
+        }
+
+        Bounds MeshBounds()
+        {
+            var mf = GetComponent<MeshFilter>();
+            return mf != null && mf.sharedMesh != null
+                ? mf.sharedMesh.bounds
+                : new Bounds(Vector3.zero, Vector3.one);
+        }
+
+        /// <summary>The axis across the piece's width: the thinnest axis is its thickness, the
+        /// longest is its height, and the width is the one left.</summary>
+        static int WidthAxis(Bounds b)
+        {
+            Vector3 e = b.size;
+            int thin = e.x <= e.y && e.x <= e.z ? 0 : (e.y <= e.z ? 1 : 2);
+            int tall = e.x >= e.y && e.x >= e.z ? 0 : (e.y >= e.z ? 1 : 2);
+            return 3 - thin - tall;
+        }
+
+        public void Hurt(float amount, Vector3 point, Vector3 normal)
+        {
+            if (Root != null)
+            {
+                Root.Hurt(amount, point, normal);
+                return;
+            }
+            if (broken || amount <= 0f) return;
+            if (Tilt && !tilted && damage + amount >= Health * 0.5f)
+            {
+                tilted = true;
+                damage += amount;
+                TiltNow(normal);
+                return;
+            }
+            damage += amount;
+            if (damage < Health) return;
+            broken = true;
+            Fall(point, normal);
+        }
+
+        /// <summary>A painting's first hit: it swings on its nail and hangs askew.</summary>
+        void TiltNow(Vector3 normal)
+        {
+            try
+            {
+                var rend = GetComponent<Renderer>();
+                if (rend == null) return;
+                var b = rend.bounds;
+                Vector3 pivot = new Vector3(b.center.x, b.max.y, b.center.z);
+                Vector3 axis = normal.sqrMagnitude > 0.01f ? normal.normalized : transform.forward;
+                float angle = UnityEngine.Random.Range(9f, 15f) * (UnityEngine.Random.value < 0.5f ? -1f : 1f);
+                transform.RotateAround(pivot, axis, angle);
+                transform.position += Vector3.down * 0.05f;
+                if (!string.IsNullOrEmpty(Sound)) NuketownPlugin.PlayGameSound(Sound, pivot);
+            }
+            catch (Exception e)
+            {
+                NuketownPlugin.Mod.Log.Warning("Nuketown painting: " + e.Message);
+            }
+        }
+
+        /// <summary>Off it comes: the prop becomes a physics object and falls.</summary>
+        void Fall(Vector3 point, Vector3 normal)
+        {
+            float scale = Mathf.Clamp(NuketownPlugin.BoundsOf(gameObject).size.magnitude * 0.5f, 0.6f, 2.2f);
+            NuketownPlugin.MakeFall(gameObject, point, normal, Push, 0.35f, Sound, scale);
+            try
+            {
+                OnFall?.Invoke();
+            }
+            catch (Exception e)
+            {
+                NuketownPlugin.Mod.Log.Error("Nuketown hinged: " + e);
+            }
+        }
+    }
+
+    /// <summary>A prop that reacts to bullets without hanging: it topples, drops, scatters or
+    /// bursts (Kind), or shorts out with sparks first. A part of the prop that carries one with
+    /// Root set only forwards its hits to the root.</summary>
+    public class NuketownKnockable : MonoBehaviour, IGetHit, IGetBluntHit
+    {
+        public float Health = 150f;
+        public float DamagePerHit = 50f;
+        public KnockStyle Kind = KnockStyle.Topple;
+        public string Sound;
+        public float Push = 1f;
+        public NuketownKnockable Root;
+
+        public bool Broken { get { return Root != null ? Root.Broken : broken; } }
+        public float Damage { get { return Root != null ? Root.Damage : damage; } }
+        public event Action OnKnock;
+
+        bool broken;
+        float damage;
+
+        public void OnHit(in HitSummary hit)
+        {
+            if (Root != null)
+            {
+                Root.Hurt(Root.DamagePerHit, hit.AveragePoint, hit.AverageNormal);
+                return;
+            }
+            Hurt(DamagePerHit, hit.AveragePoint, hit.AverageNormal);
+        }
+
+        public void BluntHit(BluntHitSummary summary)
+        {
+            if (Root != null)
+            {
+                Root.Hurt(Root.DamagePerHit, summary.position, summary.normal);
+                return;
+            }
+            Hurt(DamagePerHit, summary.position, summary.normal);
+        }
+
+        public void Hurt(float amount, Vector3 point, Vector3 normal)
+        {
+            if (Root != null)
+            {
+                Root.Hurt(amount, point, normal);
+                return;
+            }
+            if (broken || amount <= 0f) return;
+            damage += amount;
+            if (damage < Health) return;
+            broken = true;
+            Knock(point, normal);
+        }
+
+        void Knock(Vector3 point, Vector3 normal)
+        {
+            try
+            {
+                Bounds b = NuketownPlugin.BoundsOf(gameObject);
+                float scale = Mathf.Clamp(b.size.magnitude * 0.5f, 0.6f, 2.2f);
+                if (Kind == KnockStyle.Burst)
+                {
+                    NuketownPlugin.I.SpawnLeafBurst(b.center, scale);
+                    if (!string.IsNullOrEmpty(Sound)) NuketownPlugin.PlayGameSound(Sound, b.center);
+                    UnityEngine.Object.Destroy(gameObject);
+                    OnKnock?.Invoke();
+                    return;
+                }
+                if (Kind == KnockStyle.Sparks)
+                {
+                    NuketownPlugin.I.Sparks(b.center, scale);
+                    NuketownPlugin.Flash(b.center, 6f, 0.25f);
+                    NuketownPlugin.PuffSmoke(b.center, 1.2f);
+                }
+                float down = Kind == KnockStyle.Scatter ? 0.1f : 0.35f;
+                NuketownPlugin.MakeFall(gameObject, point, normal, Push, down, Sound, scale);
+                OnKnock?.Invoke();
+            }
+            catch (Exception e)
+            {
+                NuketownPlugin.Mod.Log.Error("Nuketown knock: " + e);
+            }
+        }
+    }
+
+    /// <summary>A prop that came down (the self-test looks for it).</summary>
+    public class NuketownFall : MonoBehaviour { }
 
     /// <summary>A vehicle part that broke down: the wreck marker (the self-test looks for it).</summary>
     public class NuketownWreck : MonoBehaviour { }
@@ -1575,4 +3026,1026 @@ namespace Gratta.NuketownFeatures
             if (t >= Life) Destroy(gameObject);
         }
     }
+
+    /// <summary>A mannequin head that slowly turns to watch the player when they come near. It
+    /// turns about its own middle, so it turns in place wherever its pivot is.</summary>
+    public class NuketownWatcher : MonoBehaviour
+    {
+        public float Range = 12f;
+        public float TurnSpeed = 35f;
+
+        Transform player;
+        Renderer rend;
+
+        void LateUpdate()
+        {
+            if (player == null)
+            {
+                var p = Singleton<Player>.I;
+                if (p == null) return;
+                player = p.transform;
+            }
+            Vector3 to = player.position - transform.position;
+            to.y = 0f;
+            if (to.sqrMagnitude > Range * Range || to.sqrMagnitude < 0.01f) return;
+
+            if (rend == null) rend = GetComponent<Renderer>();
+            Vector3 pivot = transform.position;
+            Vector3 centre = rend != null ? rend.bounds.center : pivot;
+
+            Quaternion oldRot = transform.rotation;
+            Quaternion newRot = Quaternion.RotateTowards(oldRot,
+                Quaternion.LookRotation(to, Vector3.up), TurnSpeed * Time.deltaTime);
+            if (newRot == oldRot) return;
+
+            Quaternion delta = newRot * Quaternion.Inverse(oldRot);
+            transform.rotation = newRot;
+            Vector3 centreAfter = pivot + delta * (centre - pivot);
+            transform.position = pivot + (centre - centreAfter);
+        }
+    }
+
+    /// <summary>A light that blinks for a while, then goes away (a car alarm's flashers).</summary>
+    public class NuketownBlinker : MonoBehaviour
+    {
+        public float Life = 5f;
+        public float Interval = 0.3f;
+
+        Light lamp;
+        float born, next;
+
+        void Awake()
+        {
+            lamp = GetComponent<Light>();
+            born = Time.time;
+            next = Time.time;
+        }
+
+        void Update()
+        {
+            if (Time.time - born >= Life)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            if (Time.time < next) return;
+            next = Time.time + Interval;
+            if (lamp != null) lamp.enabled = !lamp.enabled;
+        }
+    }
+
+    /// <summary>A piece of the map that reacts to bullets: dust, a small see-through hole where a
+    /// wall was hit, a breach that lets bullets through for a few seconds, and - for small pieces
+    /// - breaking off with debris.</summary>
+    public class NuketownWall : MonoBehaviour, IGetHit, IGetBluntHit
+    {
+        public float Health = 600f;
+        public float DamagePerHit = 50f;
+        public bool Breakable;
+        public bool Effects = true;
+        public bool Breach = true;
+        public bool Destruction = true;
+
+        /// <summary>True for wood, plaster and the like: bullets cut see-through holes. False for
+        /// concrete, brick, metal and the like: bullets chip the surface instead.</summary>
+        public bool Weak = true;
+
+        /// <summary>The piece's own renderer, for the bounds test when a hole is cut nearby.</summary>
+        internal MeshRenderer Rend;
+
+        float damage;
+        bool broken;
+        NuketownWallHoles holes;
+        NuketownWallBreach breach;
+
+        public void OnHit(in HitSummary hit)
+        {
+            bool jagged;
+            float size = NuketownPlugin.HoleSize(hit, out jagged);
+            Hurt(DamagePerHit, hit.AverageNormal, hit.AveragePoint, size,
+                 NuketownPlugin.Hot(hit), false, jagged);
+        }
+
+        public void BluntHit(BluntHitSummary summary)
+        {
+            Hurt(DamagePerHit, Vector3.up, transform.position, 0f, false, false, false);
+        }
+
+        void Hurt(float amount, Vector3 normal, Vector3 point, float size, bool hot, bool boom, bool jagged)
+        {
+            if (broken || amount <= 0f) return;
+            bool wallish = Mathf.Abs(normal.y) < 0.6f;
+            if (wallish)
+            {
+                if (Effects && size > 0f)
+                {
+                    if (holes == null)
+                    {
+                        holes = gameObject.AddComponent<NuketownWallHoles>();
+                        holes.Life = NuketownPlugin.HoleSeconds.Value;
+                        holes.MaxHoles = NuketownPlugin.HoleLimit.Value;
+                        holes.Cut = Weak;
+                    }
+                    float seed = UnityEngine.Random.Range(0f, 17f);
+                    if (holes.Punch(point, normal, size, hot, boom, seed, jagged))
+                        NuketownPlugin.CutNearbyWalls(this, point, normal, size, seed, jagged);
+                }
+                if (Breach)
+                {
+                    if (breach == null) breach = gameObject.AddComponent<NuketownWallBreach>();
+                    else breach.Extend();
+                }
+            }
+            if (!Breakable || !Destruction) return;
+            damage += amount;
+            if (damage < Health) return;
+            broken = true;
+            Break();
+        }
+
+        /// <summary>An explosion's mark on this piece: a bigger jagged hole with burn marks and
+        /// smoke, and the blast counts against the piece's health.</summary>
+        public void Blast(Vector3 point, Vector3 normal)
+        {
+            if (broken) return;
+            if (Effects)
+            {
+                if (holes == null)
+                {
+                    holes = gameObject.AddComponent<NuketownWallHoles>();
+                    holes.Life = NuketownPlugin.HoleSeconds.Value;
+                    holes.MaxHoles = NuketownPlugin.HoleLimit.Value;
+                    holes.Cut = Weak;
+                }
+                float size = UnityEngine.Random.Range(0.24f, 0.42f);
+                float seed = UnityEngine.Random.Range(0f, 17f);
+                if (holes.Punch(point, normal, size, true, true, seed, true))
+                    NuketownPlugin.CutNearbyWalls(this, point, normal, size, seed, true);
+            }
+            if (Breakable && Destruction)
+            {
+                damage += 400f;
+                if (damage >= Health)
+                {
+                    broken = true;
+                    Break();
+                }
+            }
+        }
+
+        /// <summary>A hole punched in a piece next to this one: cut the same small cylinder
+        /// here too, so the hole goes through the wall's other face. No mark of its own.</summary>
+        internal void NeighborCut(Vector3 point, Vector3 normal, float size, float seed, bool jagged)
+        {
+            if (holes == null)
+            {
+                holes = gameObject.AddComponent<NuketownWallHoles>();
+                holes.Life = NuketownPlugin.HoleSeconds.Value;
+                holes.MaxHoles = NuketownPlugin.HoleLimit.Value;
+                holes.Cut = Weak;
+            }
+            holes.AddCutFromNeighbor(point, normal, size, seed, jagged);
+        }
+
+        void OnDestroy()
+        {
+            NuketownPlugin.UnregisterWall(this);
+        }
+
+        void Break()
+        {
+            try
+            {
+                var mr = GetComponent<MeshRenderer>();
+                var at = mr != null ? mr.bounds.center : transform.position;
+                string sound = NuketownPlugin.ConcreteDebrisSound;
+                if (mr != null)
+                {
+                    foreach (var m in mr.sharedMaterials)
+                    {
+                        if (m == null) continue;
+                        string n = m.name.ToLowerInvariant();
+                        if (n.Contains("wood"))
+                        {
+                            sound = NuketownPlugin.WoodDebrisSound;
+                            break;
+                        }
+                        if (n.Contains("metal") || n.Contains("steel"))
+                        {
+                            sound = NuketownPlugin.MetalDebrisSound;
+                            break;
+                        }
+                    }
+                }
+                NuketownPlugin.PlayGameSound(sound, at);
+                if (NuketownPlugin.I != null) NuketownPlugin.I.SpawnPropBurst(at, 2.4f);
+                Destroy(gameObject);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
+        }
+    }
+
+    /// <summary>A wall's bullet marks. A weak piece (wood, plaster) gets a jagged see-through
+    /// hole: the piece's material is replaced with a copy on the hole shader
+    /// (Hidden/Nuketown/HoleCut from nuketown-holes.bundle), which discards the pixels inside
+    /// each hole's small cylinder - so the hole is in the wall's own surface, and a hole can
+    /// never open in a wall behind it. A solid piece (concrete, brick) gets a chipped scuff
+    /// instead, drawn over the same surface. A hole also cuts the pieces right behind the hit
+    /// through NuketownPlugin.CutNearbyWalls, so the hole really goes through the wall, and
+    /// every hole gets a sleeve, so it reads as a hole with depth: the sleeve's rim follows
+    /// the same jagged formula the shader cuts with, evaluated the same way, so it lines the
+    /// hole's edge exactly (its own material asks for a cut a hair smaller, so the rim is not
+    /// eaten by its own hole); its faces point along the hole's axis, so a hole punched over it
+    /// cuts the sleeve away there and two touching holes never show crossing sleeves; it runs
+    /// through every wall surface the hole cuts (the last one along the shot), so a fence of
+    /// boards at slightly different depths still reads as one tunnel; and it is dressed in the
+    /// shot piece's own material, half darkened, so the hole's inside is the material of what
+    /// was shot. Every mark has its own life; when the last one goes, the piece gets its own
+    /// material back.</summary>
+    public class NuketownWallHoles : MonoBehaviour
+    {
+        public float Life = 3f;
+        public int MaxHoles = 8;
+
+        /// <summary>True: this piece's own hits cut see-through holes. False: they only chip.
+        /// (A piece is still cut when a hole is punched in the piece next to it.)</summary>
+        public bool Cut = true;
+
+        const int MaxCuts = 100;   // the hole shader's array
+
+        /// <summary>One mark on the wall: where it is, whether it cuts, and the meshes it drew.</summary>
+        class Mark
+        {
+            internal bool Cuts;
+            internal Vector3 Pos;
+            internal Vector3 Nrm;
+            internal float Radius;
+            internal float Seed;
+            internal float Jag;
+            internal float Born;
+            internal GameObject[] Visuals;
+            internal Mesh TubeMesh;
+        }
+
+        MeshRenderer[] rends;
+        Material[][] originals;
+        Material[][] holed;
+        readonly List<Mark> marks = new List<Mark>();
+        Material scorchMat;
+        Material sootLightMat;
+        Material tubeMat;
+        Material sourceMat;
+        bool swapped;
+        bool restored;
+        static bool holeLogged;
+        static bool readBackLogged;
+        static int depthLogged;
+
+        static Mesh[] jagged;
+        static Mesh[] rings;
+        static Texture2D packedSolid;
+        static readonly Vector4[] cutPos = new Vector4[MaxCuts];
+        static readonly Vector4[] cutNrm = new Vector4[MaxCuts];
+        static readonly Vector4[] cutJag = new Vector4[MaxCuts];
+        static readonly List<GameObject> scratchVisuals = new List<GameObject>(4);
+
+        /// <summary>A jagged disc, one of eight shapes, for the chips.</summary>
+        static Mesh Jagged()
+        {
+            if (jagged == null)
+            {
+                jagged = new Mesh[8];
+                for (int k = 0; k < jagged.Length; k++) jagged[k] = MakeJagged(k);
+            }
+            return jagged[UnityEngine.Random.Range(0, jagged.Length)];
+        }
+
+        static Mesh MakeJagged(int seed)
+        {
+            var rng = new System.Random(seed * 7919 + 13);
+            const int n = 22;
+            var verts = new Vector3[n + 1];
+            var uvs = new Vector2[n + 1];
+            var tris = new int[n * 3];
+            verts[0] = Vector3.zero;
+            uvs[0] = new Vector2(0.5f, 0.5f);
+            for (int i = 0; i < n; i++)
+            {
+                float a = (i + (float)rng.NextDouble() * 0.45f) * Mathf.PI * 2f / n;
+                float r = 0.5f * (0.6f + (float)rng.NextDouble() * 0.8f);
+                float x = Mathf.Cos(a) * r;
+                float y = Mathf.Sin(a) * r;
+                verts[i + 1] = new Vector3(x, y, 0f);
+                uvs[i + 1] = new Vector2(x + 0.5f, y + 0.5f);
+                tris[i * 3] = 0;
+                tris[i * 3 + 1] = (i + 1) % n + 1;
+                tris[i * 3 + 2] = i + 1;
+            }
+            var m = new Mesh { name = "Nuketown hole " + seed };
+            m.vertices = verts;
+            m.uv = uvs;
+            m.triangles = tris;
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        /// <summary>A jagged ring, one of eight shapes, for the burn marks: its middle is open,
+        /// so the hole stays see-through with the soot lying around it.</summary>
+        static Mesh JaggedRing()
+        {
+            if (rings == null)
+            {
+                rings = new Mesh[8];
+                for (int k = 0; k < rings.Length; k++) rings[k] = MakeJaggedRing(k);
+            }
+            return rings[UnityEngine.Random.Range(0, rings.Length)];
+        }
+
+        static Mesh MakeJaggedRing(int seed)
+        {
+            var rng = new System.Random(seed * 7919 + 13);
+            const int n = 22;
+            const float inner = 0.24f;
+            var verts = new Vector3[n * 2];
+            var uvs = new Vector2[n * 2];
+            var tris = new int[n * 6];
+            for (int i = 0; i < n; i++)
+            {
+                float a = (i + (float)rng.NextDouble() * 0.45f) * Mathf.PI * 2f / n;
+                float ro = 0.5f * (0.6f + (float)rng.NextDouble() * 0.8f);
+                float xo = Mathf.Cos(a) * ro, yo = Mathf.Sin(a) * ro;
+                float xi = Mathf.Cos(a) * inner, yi = Mathf.Sin(a) * inner;
+                verts[i * 2] = new Vector3(xi, yi, 0f);
+                verts[i * 2 + 1] = new Vector3(xo, yo, 0f);
+                uvs[i * 2] = new Vector2(xi + 0.5f, yi + 0.5f);
+                uvs[i * 2 + 1] = new Vector2(xo + 0.5f, yo + 0.5f);
+                int b = (i + 1) % n * 2;
+                tris[i * 6] = i * 2;
+                tris[i * 6 + 1] = i * 2 + 1;
+                tris[i * 6 + 2] = b;
+                tris[i * 6 + 3] = b;
+                tris[i * 6 + 4] = i * 2 + 1;
+                tris[i * 6 + 5] = b + 1;
+            }
+            var m = new Mesh { name = "Nuketown burn ring " + seed };
+            m.vertices = verts;
+            m.uv = uvs;
+            m.triangles = tris;
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        /// <summary>The sleeve inside one hole: a short tube whose rim is the same jagged edge
+        /// the shader cuts, from the same formula evaluated on the rim's own directions, with
+        /// every normal along the hole's axis - so another hole punched over it cuts the sleeve
+        /// away there too, and two touching holes never show crossing sleeves. The sleeve's own
+        /// material asks for a cut a hair smaller (_HoleBias), so the rim is not eaten by its
+        /// own hole and lines the cut's edge exactly. Finer than the eye at 160 segments.</summary>
+        static Mesh MakeTubeMesh(Quaternion rot, float radius, float seed, float depth, float jag)
+        {
+            const int n = 160;
+            const float UvMeters = 2.6f;    // a texture unit of the map: its UVs run in meters-ish
+            // a patch of the piece's own texture from somewhere in its middle, a different
+            // spot for every hole, so the sleeve reads as the material and never as a bare edge
+            float uvU = ((seed * 0.618f) % 1f) * 0.4f;
+            float uvV = ((seed * 0.382f) % 1f) * 0.4f;
+            var verts = new Vector3[n * 2];
+            var normals = new Vector3[n * 2];
+            var uvs = new Vector2[n * 2];
+            var tris = new int[n * 6];
+            for (int i = 0; i < n; i++)
+            {
+                float a = i * Mathf.PI * 2f / n;
+                Vector3 dir = rot * new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f);
+                float wobble = Mathf.Sin(dir.x * 21.7f + seed)
+                             + Mathf.Sin(dir.y * 27.3f + seed * 1.7f)
+                             + Mathf.Sin(dir.z * 32.9f + seed * 2.3f);
+                float r = radius * (1f + jag * wobble);
+                float x = Mathf.Cos(a) * r;
+                float y = Mathf.Sin(a) * r;
+                verts[i] = new Vector3(x, y, 0f);          // the near rim, at the wall's face
+                verts[i + n] = new Vector3(x, y, -1f);     // the far rim, inside the wall
+                normals[i] = Vector3.forward;
+                normals[i + n] = Vector3.forward;
+                float u = i / (float)n * (2f * Mathf.PI * radius / UvMeters);
+                uvs[i] = new Vector2(u + uvU, uvV);
+                uvs[i + n] = new Vector2(u + uvU, Mathf.Max(depth, 0.002f) / UvMeters + uvV);
+            }
+            for (int i = 0; i < n; i++)
+            {
+                int a = i, b = (i + 1) % n, c = i + n, d = (i + 1) % n + n;
+                tris[i * 6] = a;
+                tris[i * 6 + 1] = c;
+                tris[i * 6 + 2] = b;
+                tris[i * 6 + 3] = b;
+                tris[i * 6 + 4] = c;
+                tris[i * 6 + 5] = d;
+            }
+            var m = new Mesh { name = "Nuketown hole depth" };
+            m.vertices = verts;
+            m.normals = normals;
+            m.uv = uvs;
+            m.triangles = tris;
+            m.RecalculateBounds();
+            return m;
+        }
+
+        /// <summary>The piece's material nearest a point: the surface that was hit, so the
+        /// sleeve is dressed in the material of what was shot (a piece can hold several).</summary>
+        Material SourceNear(Vector3 point)
+        {
+            if (rends == null) return sourceMat;
+            Material best = sourceMat;
+            float bestD = float.MaxValue;
+            for (int i = 0; i < rends.Length; i++)
+            {
+                if (rends[i] == null) continue;
+                var mats = originals != null && originals[i] != null ? originals[i] : rends[i].sharedMaterials;
+                if (mats == null || mats.Length == 0 || mats[0] == null) continue;
+                float d = rends[i].bounds.SqrDistance(point);
+                if (d >= bestD) continue;
+                bestD = d;
+                best = mats[0];
+            }
+            return best;
+        }
+
+        /// <summary>The hole's depth: a sleeve on the hole shader, dressed in the shot piece's
+        /// own material (its map, half darkened - the inside of a hole is the material, in
+        /// shadow), drawn both ways, so a hole punched over it cuts it away there and two
+        /// holes' sleeves never cross.</summary>
+        Material TubeMaterial(Material source)
+        {
+            if (tubeMat != null) return tubeMat;
+            var shader = NuketownPlugin.HoleShader;
+            if (shader == null) return null;
+            if (source != null) sourceMat = source;
+            tubeMat = new Material(shader) { name = "Nuketown hole depth" };
+            if (sourceMat != null && sourceMat.HasProperty("_BaseMap"))
+            {
+                tubeMat.SetTexture("_BaseMap", sourceMat.GetTexture("_BaseMap"));
+                tubeMat.SetTextureScale("_BaseMap", sourceMat.GetTextureScale("_BaseMap"));
+                tubeMat.SetTextureOffset("_BaseMap", sourceMat.GetTextureOffset("_BaseMap"));
+            }
+            else tubeMat.SetTexture("_BaseMap", Texture2D.whiteTexture);
+            var tint = new Color(0.28f, 0.26f, 0.24f, 1f);
+            if (sourceMat != null && sourceMat.HasProperty("_BaseColor"))
+            {
+                var c = sourceMat.GetColor("_BaseColor");
+                tint = new Color(c.r * 0.6f, c.g * 0.6f, c.b * 0.6f, 1f);
+            }
+            tubeMat.SetColor("_BaseColor", tint);
+            var pbr = sourceMat != null && sourceMat.HasProperty("_PbrMap") ? sourceMat.GetTexture("_PbrMap") : null;
+            tubeMat.SetTexture("_PbrMap", pbr != null ? pbr : (Texture)PackedSolid());
+            tubeMat.SetFloat("_Cull", 0f);
+            tubeMat.SetFloat("_HoleBias", 0.0006f);   // its own rim sits on the cut's edge
+            tubeMat.SetFloat("_HoleCount", 0f);
+            tubeMat.renderQueue = 2000;
+            return tubeMat;
+        }
+
+        /// <summary>A 2x2 packed map, occlusion 1, roughness 1, metal 0: the sleeve is matte
+        /// dark, not metal.</summary>
+        static Texture2D PackedSolid()
+        {
+            if (packedSolid != null) return packedSolid;
+            packedSolid = new Texture2D(2, 2, TextureFormat.RGBA32, false) { name = "Nuketown hole packed" };
+            var c = new Color(1f, 1f, 0f, 1f);
+            packedSolid.SetPixels(new[] { c, c, c, c });
+            packedSolid.Apply();
+            return packedSolid;
+        }
+
+        /// <summary>Soot, blended over the wall: the burn marks and the chips.</summary>
+        Material ScorchMaterial()
+        {
+            return SootMaterial(0.72f, ref scorchMat);
+        }
+
+        /// <summary>A lighter soot, for the scatter's variety.</summary>
+        Material SootLightMaterial()
+        {
+            return SootMaterial(0.38f, ref sootLightMat);
+        }
+
+        Material SootMaterial(float alpha, ref Material cache)
+        {
+            if (cache != null) return cache;
+            if (sourceMat == null) return null;
+            var m = new Material(sourceMat) { name = "Nuketown soot" };
+            Set(m, "_Surface", 1f);
+            Set(m, "_Blend", 0f);
+            Set(m, "_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            Set(m, "_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            Set(m, "_ZWrite", 0f);
+            Set(m, "_Cull", 0f);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            var soot = new Color(0.05f, 0.04f, 0.035f, alpha);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", soot);
+            if (m.HasProperty("_Color")) m.SetColor("_Color", soot);
+            if (m.HasProperty("_BaseMap")) m.SetTexture("_BaseMap", null);
+            if (m.HasProperty("_MainTex")) m.SetTexture("_MainTex", null);
+            m.renderQueue = 2003;
+            cache = m;
+            return m;
+        }
+
+        static void Set(Material m, string name, float value)
+        {
+            if (m.HasProperty(name)) m.SetFloat(name, value);
+        }
+
+        /// <summary>The piece's material on the hole shader: the same maps and values, so the
+        /// wall looks the same, with the hole list ready to take its cuts.</summary>
+        static Material MakeHoleMaterial(Material source)
+        {
+            if (source == null || NuketownPlugin.HoleShader == null) return null;
+            var m = new Material(NuketownPlugin.HoleShader) { name = source.name + " (holes)" };
+            if (source.HasProperty("_BaseMap"))
+            {
+                m.SetTexture("_BaseMap", source.GetTexture("_BaseMap"));
+                m.SetTextureScale("_BaseMap", source.GetTextureScale("_BaseMap"));
+                m.SetTextureOffset("_BaseMap", source.GetTextureOffset("_BaseMap"));
+            }
+            if (source.HasProperty("_BaseColor")) m.SetColor("_BaseColor", source.GetColor("_BaseColor"));
+            if (source.HasProperty("_PbrMap")) m.SetTexture("_PbrMap", source.GetTexture("_PbrMap"));
+            if (source.HasProperty("_Cutoff")) m.SetFloat("_Cutoff", source.GetFloat("_Cutoff"));
+            if (source.HasProperty("_Cull")) m.SetFloat("_Cull", source.GetFloat("_Cull"));
+            if (source.IsKeywordEnabled("_ALPHATEST_ON")) m.EnableKeyword("_ALPHATEST_ON");
+            m.SetFloat("_HoleBias", 0f);
+            m.SetFloat("_HoleCount", 0f);
+            m.renderQueue = 2000;
+            return m;
+        }
+
+        /// <summary>True for a material the hole shader can draw: opaque surfaces. A transparent
+        /// one (glass, a screen) is left as it is.</summary>
+        static bool IsOpaque(Material m)
+        {
+            if (m == null) return false;
+            if (m.IsKeywordEnabled("_SURFACE_TYPE_TRANSPARENT")) return false;
+            if (m.HasProperty("_Surface") && m.GetFloat("_Surface") > 0.5f) return false;
+            return true;
+        }
+
+        void Awake()
+        {
+            rends = GetComponentsInChildren<MeshRenderer>();
+            originals = new Material[rends.Length][];
+            holed = new Material[rends.Length][];
+            for (int i = 0; i < rends.Length; i++)
+            {
+                if (rends[i] == null) continue;
+                var mats = rends[i].sharedMaterials;
+                originals[i] = mats;
+                if (sourceMat != null) continue;
+                for (int j = 0; j < mats.Length; j++)
+                    if (mats[j] != null) { sourceMat = mats[j]; break; }
+            }
+        }
+
+        /// <summary>Puts the piece's materials on the hole shader, once, the first time a hole is
+        /// cut into or through it. Every opaque material gets a copy with the same maps; a
+        /// transparent one stays.</summary>
+        void EnsureCutMaterials()
+        {
+            if (swapped || NuketownPlugin.HoleShader == null || rends == null) return;
+            for (int i = 0; i < rends.Length; i++)
+            {
+                if (rends[i] == null) continue;
+                var mats = rends[i].sharedMaterials;
+                var copy = new Material[mats.Length];
+                bool any = false;
+                for (int j = 0; j < mats.Length; j++)
+                {
+                    copy[j] = mats[j];
+                    if (!IsOpaque(mats[j])) continue;
+                    var made = MakeHoleMaterial(mats[j]);
+                    if (made != null) { copy[j] = made; any = true; }
+                }
+                if (!any) continue;
+                if (originals[i] == null) originals[i] = mats;
+                holed[i] = copy;
+                rends[i].sharedMaterials = copy;
+            }
+            swapped = true;
+        }
+
+        /// <summary>The holes the shader should cut right now: this piece's cuts, into the arrays
+        /// the material reads (the newest when there are more than the shader's array).</summary>
+        void ApplyCuts()
+        {
+            if (holed == null) return;
+            int n = 0;
+            for (int i = marks.Count - 1; i >= 0 && n < MaxCuts; i--)
+            {
+                var m = marks[i];
+                if (!m.Cuts) continue;
+                cutPos[n] = new Vector4(m.Pos.x, m.Pos.y, m.Pos.z, m.Radius);
+                cutNrm[n] = new Vector4(m.Nrm.x, m.Nrm.y, m.Nrm.z, m.Seed);
+                cutJag[n] = new Vector4(m.Jag, 0f, 0f, 0f);
+                n++;
+            }
+            for (int i = n; i < MaxCuts; i++)
+            {
+                cutPos[i] = Vector4.zero;
+                cutNrm[i] = Vector4.zero;
+                cutJag[i] = Vector4.zero;
+            }
+            if (tubeMat != null && tubeMat.shader == NuketownPlugin.HoleShader)
+            {
+                tubeMat.SetVectorArray("_HolePos", cutPos);
+                tubeMat.SetVectorArray("_HoleNrm", cutNrm);
+                tubeMat.SetVectorArray("_HoleJag", cutJag);
+                tubeMat.SetFloat("_HoleCount", n);
+            }
+            for (int i = 0; i < holed.Length; i++)
+            {
+                if (holed[i] == null) continue;
+                for (int j = 0; j < holed[i].Length; j++)
+                {
+                    var mat = holed[i][j];
+                    if (mat == null || mat.shader != NuketownPlugin.HoleShader) continue;
+                    mat.SetVectorArray("_HolePos", cutPos);
+                    mat.SetVectorArray("_HoleNrm", cutNrm);
+                    mat.SetVectorArray("_HoleJag", cutJag);
+                    mat.SetFloat("_HoleCount", n);
+                }
+            }
+            if (!readBackLogged && n > 0 && holed.Length > 0 && holed[0] != null && holed[0].Length > 0)
+            {
+                var probe = holed[0][0];
+                if (probe == null || probe.shader != NuketownPlugin.HoleShader) return;
+                readBackLogged = true;
+                try
+                {
+                    var back = new List<Vector4>();
+                    probe.GetVectorArray("_HolePos", back);
+                    NuketownPlugin.Mod.Log.Info("Nuketown walls: " + n + " hole(s) set on a wall (" +
+                        back.Count + " read back, first at " +
+                        (back.Count > 0 ? back[0].ToString("F2") : "nowhere") + ").");
+                }
+                catch (Exception e)
+                {
+                    NuketownPlugin.Mod.Log.WarningOnce("holes-readback",
+                        "Nuketown walls: the hole list could not be read back: " + e.Message);
+                }
+            }
+        }
+
+        int CountCuts()
+        {
+            int n = 0;
+            for (int i = 0; i < marks.Count; i++) if (marks[i].Cuts) n++;
+            return n;
+        }
+
+        /// <summary>Drops a mark and whatever it drew.</summary>
+        void Drop(int index)
+        {
+            var m = marks[index];
+            marks.RemoveAt(index);
+            if (m.TubeMesh != null) Destroy(m.TubeMesh);
+            if (m.Visuals == null) return;
+            for (int i = 0; i < m.Visuals.Length; i++)
+                if (m.Visuals[i] != null) Destroy(m.Visuals[i]);
+        }
+
+        /// <summary>Keeps the piece's list within the settings: the marks the config allows, and
+        /// the cuts the shader's array holds (the oldest go first).</summary>
+        void Trim()
+        {
+            int most = Mathf.Max(1, MaxHoles);
+            while (marks.Count > most) Drop(0);
+            for (int i = 0; i < marks.Count && CountCuts() > MaxCuts; i++)
+            {
+                if (!marks[i].Cuts) continue;
+                Drop(i);
+                i--;
+            }
+        }
+
+        /// <summary>Marks the wall where the bullet met it: a jagged see-through hole in a weak
+        /// piece, or a chipped scuff in a solid one - both sized by the round - and, for a hot
+        /// round or a blast, burn marks around it and a little smoke. True when this made a cut,
+        /// so the pieces right behind the wall should be cut too (with the same shape seed, so
+        /// every layer's hole lines up).</summary>
+        public bool Punch(Vector3 point, Vector3 normal, float size, bool hot, bool boom, float seed, bool jagged)
+        {
+            try
+            {
+                size = Mathf.Max(size, 0.002f);
+                float jag = jagged ? 0.13f : 0f;
+                bool cut = Cut && NuketownPlugin.HoleShader != null;
+                if (!holeLogged)
+                {
+                    holeLogged = true;
+                    NuketownPlugin.Mod.Log.Info("Nuketown walls: the first bullet mark was made (" +
+                        (cut ? "cut" : "chip") + ", the hole shader is " +
+                        (NuketownPlugin.HoleShader != null ? "loaded" : "missing") + ").");
+                }
+                if (cut) EnsureCutMaterials();
+
+                float radius = size * 0.5f;
+                var rot = Quaternion.LookRotation(normal, Vector3.up);
+                scratchVisuals.Clear();
+                Mesh tubeMesh = null;
+                float depth = 0.002f;
+                int layers = 0;
+                if (cut)
+                {
+                    depth = CutDepth(point, normal, out layers);
+                    AddVisual(MakeTube(point, normal, rot, radius, seed, depth, jag, out tubeMesh));
+                }
+                else AddVisual(MakeChip(point, normal, rot, size));
+                if (hot || boom)
+                {
+                    MakeSoot(point, normal, size, boom);
+                    NuketownPlugin.PuffSmoke(point + normal * 0.05f, boom ? 1.6f : 1f);
+                }
+
+                marks.Add(new Mark
+                {
+                    Cuts = cut,
+                    Pos = point,
+                    Nrm = normal.normalized,
+                    Radius = radius,
+                    Seed = seed,
+                    Jag = jag,
+                    Born = Time.time,
+                    Visuals = scratchVisuals.Count > 0 ? scratchVisuals.ToArray() : null,
+                    TubeMesh = tubeMesh,
+                });
+                Trim();
+                if (cut) ApplyCuts();
+                if (cut && depthLogged < 6)
+                {
+                    depthLogged++;
+                    NuketownPlugin.Mod.Log.Info("Nuketown walls: hole sleeve " + (depth * 100f).ToString("F1") +
+                        " cm deep, " + layers + " wall surface(s) behind the hit.");
+                }
+                return cut;
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return false;
+            }
+        }
+
+        static void AddVisual(GameObject go)
+        {
+            if (go != null) scratchVisuals.Add(go);
+        }
+
+        GameObject MakeTube(Vector3 point, Vector3 normal, Quaternion rot, float radius, float seed, float depth, float jag, out Mesh mesh)
+        {
+            mesh = null;
+            var mat = TubeMaterial(SourceNear(point));
+            if (mat == null) return null;
+            mesh = MakeTubeMesh(rot, radius, seed, depth, jag);
+            var go = new GameObject("nuketown hole depth");
+            go.layer = 2;   // Ignore Raycast
+            go.transform.position = point + normal * 0.001f;
+            go.transform.rotation = rot;
+            go.transform.localScale = new Vector3(1f, 1f, depth);
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.lightmapIndex = 0xFFFF;      // no lightmap: the mark takes the level's light probes
+            mr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.BlendProbes;
+            return go;
+        }
+
+        /// <summary>How deep the sleeve should run: through every surface of the map the hole
+        /// cuts - the last wall piece along the shot within the cut's own reach. A fence of
+        /// boards at slightly different depths, or a wall whose far side is another material's
+        /// piece, gets one sleeve spanning them all, so the hole reads as one tunnel through
+        /// the geometry. 2 mm when no wall piece is behind (a lone plane).</summary>
+        float CutDepth(Vector3 point, Vector3 normal, out int layers)
+        {
+            layers = 0;
+            try
+            {
+                bool was = Physics.queriesHitBackfaces;
+                Physics.queriesHitBackfaces = true;    // a far face is met from its inside
+                var hits = Physics.RaycastAll(point - normal * 0.001f, -normal, 0.55f,
+                                              Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+                Physics.queriesHitBackfaces = was;
+                float deepest = -1f;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    var h = hits[i];
+                    if (h.collider == null || h.distance <= 0.0005f) continue;
+                    if (h.collider.GetComponentInParent<NuketownWall>() == null) continue;
+                    layers++;
+                    if (h.distance > deepest) deepest = h.distance;
+                }
+                if (deepest < 0f) return 0.002f;
+                return Mathf.Clamp(deepest, 0.002f, 0.45f);
+            }
+            catch (Exception)
+            {
+                return 0.002f;
+            }
+        }
+
+        GameObject MakeChip(Vector3 point, Vector3 normal, Quaternion rot, float size)
+        {
+            var mat = ScorchMaterial();
+            if (mat == null) return null;
+            var go = new GameObject("nuketown chip");
+            go.layer = 2;   // Ignore Raycast
+            go.transform.position = point + normal * 0.004f;
+            go.transform.rotation = rot;
+            go.transform.localScale = Vector3.one * size * 0.9f;
+            var mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = Jagged();
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.lightmapIndex = 0xFFFF;      // no lightmap: the mark takes the level's light probes
+            mr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.BlendProbes;
+            return go;
+        }
+
+        /// <summary>The burn marks around a hole: a scatter of small soot blobs, each one
+        /// raycast onto the surface itself, so the burn follows the geometry (bricks, boards at
+        /// different depths) instead of hovering over it as one flat ring.</summary>
+        void MakeSoot(Vector3 point, Vector3 normal, float size, bool boom)
+        {
+            var dark = ScorchMaterial();
+            var light = SootLightMaterial();
+            if (dark == null) return;
+            var rot = Quaternion.LookRotation(normal, Vector3.up);
+            var t1 = rot * Vector3.right;
+            var t2 = rot * Vector3.up;
+            int count = boom ? UnityEngine.Random.Range(9, 14) : UnityEngine.Random.Range(5, 9);
+            float spread = size * (boom ? 2.0f : 1.5f);
+            for (int i = 0; i < count; i++)
+            {
+                float a = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+                float d = UnityEngine.Random.Range(0.45f, 1f) * spread;
+                var around = point + (t1 * Mathf.Cos(a) + t2 * Mathf.Sin(a)) * d;
+                if (!Physics.Raycast(around + normal * 0.06f, -normal, out var hit, 0.15f,
+                                     Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                    continue;   // no surface right there (a gap or an edge): no soot in the air
+                var go = new GameObject("nuketown soot");
+                go.layer = 2;   // Ignore Raycast
+                go.transform.position = hit.point + hit.normal * 0.004f;
+                go.transform.rotation = Quaternion.LookRotation(hit.normal, Vector3.up) *
+                                        Quaternion.Euler(0f, 0f, UnityEngine.Random.Range(0f, 360f));
+                go.transform.localScale = Vector3.one * size * UnityEngine.Random.Range(0.22f, 0.5f);
+                var mf = go.AddComponent<MeshFilter>();
+                mf.sharedMesh = Jagged();
+                var mr = go.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = light != null && UnityEngine.Random.value < 0.45f ? light : dark;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                mr.lightmapIndex = 0xFFFF;      // no lightmap: the mark takes the level's light probes
+                mr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.BlendProbes;
+                scratchVisuals.Add(go);
+            }
+        }
+
+        /// <summary>A hole cut in a piece next to this one: the same small cylinder is cut here
+        /// too (the wall's other face, or the layer right behind), with the same shape seed, so
+        /// every layer's hole is the same jagged shape and they line up. No mark of its own.</summary>
+        internal void AddCutFromNeighbor(Vector3 point, Vector3 normal, float size, float seed, bool jagged)
+        {
+            if (NuketownPlugin.HoleShader == null) return;
+            for (int i = marks.Count - 1; i >= 0; i--)
+            {
+                var m = marks[i];
+                if (!m.Cuts) continue;
+                if ((m.Pos - point).sqrMagnitude < 0.0009f) return;   // 3 cm: the same hole, again
+            }
+            EnsureCutMaterials();
+            marks.Add(new Mark
+            {
+                Cuts = true,
+                Pos = point,
+                Nrm = normal.normalized,
+                Radius = Mathf.Max(size, 0.002f) * 0.5f,
+                Seed = seed,
+                Jag = jagged ? 0.13f : 0f,
+                Born = Time.time,
+            });
+            Trim();
+            ApplyCuts();
+        }
+
+        void Update()
+        {
+            float now = Time.time;
+            bool cutGone = false;
+            for (int i = marks.Count - 1; i >= 0; i--)
+            {
+                if (now - marks[i].Born < Life) continue;
+                if (marks[i].Cuts) cutGone = true;
+                Drop(i);
+            }
+            if (cutGone) ApplyCuts();
+            if (marks.Count == 0)
+            {
+                Restore();
+                Destroy(this);
+            }
+        }
+
+        void OnDestroy()
+        {
+            Restore();
+            for (int i = 0; i < marks.Count; i++)
+                if (marks[i].TubeMesh != null) Destroy(marks[i].TubeMesh);
+            marks.Clear();
+        }
+
+        /// <summary>Gives the piece its own materials back when its last mark is gone.</summary>
+        void Restore()
+        {
+            if (restored) return;
+            restored = true;
+            if (rends == null) return;
+            for (int i = 0; i < rends.Length; i++)
+            {
+                if (rends[i] == null) continue;
+                if (originals != null && originals[i] != null) rends[i].sharedMaterials = originals[i];
+                if (holed == null || holed[i] == null) continue;
+                for (int j = 0; j < holed[i].Length; j++)
+                {
+                    var mat = holed[i][j];
+                    if (mat != null && mat.shader == NuketownPlugin.HoleShader) Destroy(mat);
+                }
+            }
+            if (tubeMat != null) { Destroy(tubeMat); tubeMat = null; }
+            if (scorchMat != null) { Destroy(scorchMat); scorchMat = null; }
+            if (sootLightMat != null) { Destroy(sootLightMat); sootLightMat = null; }
+            swapped = false;
+        }
+    }
+
+    /// <summary>A wall's breach: for a few seconds its surface is the game's thin drywall, so
+    /// bullets go through it; then the wall's own surface comes back.</summary>
+    public class NuketownWallBreach : MonoBehaviour
+    {
+        public float Life = 3f;
+
+        float t;
+        SurfaceMaterial surface;
+        SurfaceMaterialDef original, thin;
+        bool restored;
+
+        void Awake()
+        {
+            surface = GetComponent<SurfaceMaterial>();
+            if (surface == null) surface = GetComponentInParent<SurfaceMaterial>();
+            thin = NuketownPlugin.ThinSurface();
+            if (surface == null || thin == null)
+            {
+                Destroy(this);
+                return;
+            }
+            original = surface.Def;
+            if (original == null || original == thin)
+            {
+                Destroy(this);
+                return;
+            }
+            surface.Def = thin;
+        }
+
+        public void Extend()
+        {
+            t = 0f;
+        }
+
+        void Update()
+        {
+            t += Time.deltaTime;
+            if (t >= Life) Restore();
+        }
+
+        void OnDestroy()
+        {
+            Restore();
+        }
+
+        void Restore()
+        {
+            if (restored) return;
+            restored = true;
+            if (surface != null && original != null) surface.Def = original;
+        }
+    }
+
 }

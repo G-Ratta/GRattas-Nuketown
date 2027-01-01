@@ -1,6 +1,33 @@
-// Game modes for Nuketown. Needs the GameModes mod; ignored without it.
 {
+  // Game modes for Nuketown. Needs the GameModes mod; ignored without it.
+  // Every value here is the map's default: a player can change any of them on the
+  // GAME MODES screen at the VendO. -1 or Map leaves it to the map.
   "level": "Nuketown",
-  "modes": ["ffa", "gungame"],
-  "defaultMode": "ffa"
+  "modes": ["ffa", "gungame", "survival"],
+  "defaultMode": "ffa",
+
+  "options": {
+    // the fight starts after a short countdown
+    "countdown": 3,
+    // Free For All: first to 25 kills
+    "killTarget": 25,
+    // Gun Game: three kills to the next gun, one gun back on death
+    "killsPerPromotion": 3,
+    "levelsLostOnDeath": 1,
+    // one spare magazine, spawn-locked so it is easy to find
+    "spareAmmo": 1,
+    "spawnLock": true,
+    "clearBelt": true,
+    // the cul-de-sac is small: two enemies per spawn point during a match
+    "enemiesPerSpawn": 2,
+    // bodies leave after half a minute (VR likes the room)
+    "removeBodies": 30,
+    // survival: five waves, 45 seconds apart, three lives
+    "waves": 5,
+    "waveSeconds": 45,
+    "lives": 3
+  },
+
+  // Free For All starts with an AK-74 in hand
+  "loadout": "AK74"
 }
