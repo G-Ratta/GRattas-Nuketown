@@ -11,5 +11,6 @@
   "package": {"name": "Nuketown", "files": ["README.md"]},
   "bundles": ["bundles/nuketown.gamemodes.json", "bundles/nuketown-holes.bundle"],
   "items": "items",
+  "github": "G-Ratta/GRattas-Nuketown",
   "website": ""
 }
