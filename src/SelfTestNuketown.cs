@@ -68,6 +68,20 @@ namespace Gratta.NuketownFeatures
             if (transformer != null && transformer.Root != null) transformer = transformer.Root;
             run.Check("a transformer carries the knockable behaviour", transformer != null && transformer.Kind == KnockStyle.Sparks,
                 transformer != null ? transformer.name + " (" + transformer.Kind + ")" : "no transformer was found");
+            var swing = FirstWith<NuketownKnockable>("swingset");
+            if (swing != null && swing.Root != null) swing = swing.Root;
+            run.Check("a swingset seat swings when shot", swing != null && swing.Kind == KnockStyle.Swing,
+                swing != null ? swing.name + " (" + swing.Kind + ")" : "no swingset seat was found");
+            {
+                NuketownKnockable head = null;
+                foreach (var t in LevelTransforms())
+                {
+                    var k = t.GetComponent<NuketownKnockable>();
+                    if (k != null && k.Kind == KnockStyle.Pop) { head = k; break; }
+                }
+                run.Check("a mannequin head pops off when shot", head != null,
+                    head != null ? head.name + " (" + head.Kind + ")" : "no mannequin head was found");
+            }
             {
                 // a part of a prop (a door's end piece, a baked mannequin body) forwards its hits
                 NuketownHinged part = null;

@@ -18,9 +18,13 @@
 //   - the props come down when they are damaged enough: a door needs its hinges shot out (hits
 //     near a hinge edge count triple) and then falls off, a painting is knocked askew by the
 //     first hit and drops on the next, a curtain tears off its rod, and a fence gate comes off
-//     like a door; the map's other props are knocked about: mannequins topple, books scatter,
-//     gutters, vines, antennas and light poles fall, hedges burst into leaves, and transformers
-//     short out with sparks and smoke first (NuketownHinged / NuketownKnockable),
+//     like a door; the map's other props are knocked about (NuketownHinged / NuketownKnockable):
+//     mannequins topple and their heads pop off and roll, books scatter, gutters, vines,
+//     antennas and light poles fall, hedges and ferns burst into leaves, transformers, sconces
+//     and the electric box short out with sparks, the fridge, sofa, shelves, tables, trashcans
+//     and telephone poles topple, the chickens, wine crates, pottery and flower pots scatter,
+//     the clothesline drops, the swingset seats swing on their chains, and the door handles and
+//     the roof vent spin off,
 //   - the mannequin heads slowly turn to watch the player when they come near (NuketownWatcher),
 //   - a car sounds its alarm and blinks two amber lights when first hit,
 //   - a hidden red button on the TV stand starts the Nuketown nuke: a klaxon, a countdown, and a
@@ -234,9 +238,10 @@ namespace Gratta.NuketownFeatures
                     Mod.Log.Warning("Nuketown walls: the hole shader is off (" + holeBundle.Status.Reason +
                                     "). Walls chip instead of showing a hole.");
                 }
-                Mod.Log.Info("Nuketown features: hole build v6 (round holes the size of the round, " +
+                Mod.Log.Info("Nuketown features: hole build v7 (round holes the size of the round, " +
                              "jagged ones for shotguns and blasts, soot laid on the surface; doors, " +
-                             "paintings and curtains come down, the other props are knocked about).");
+                             "paintings and curtains come down, the other props are knocked about, " +
+                             "the mannequin heads pop off and the swings swing).");
 
                 // the game's own explosions (grenades, mines, rockets), patched: their shrapnel
                 // marks the walls around them. A game update that moves them turns this off with
@@ -509,7 +514,7 @@ namespace Gratta.NuketownFeatures
                     if (kind == null) continue;
                     bool hanging = IsHanging(kind);
                     if (hanging ? !HingedProps.Value : !KnockableProps.Value) continue;
-                    if (!AttachComeDown(t, kind)) continue;
+                    if (!AttachComeDown(t, kind, key)) continue;
                     if (hanging) hinged++;
                     else knockables++;
                 }
@@ -1123,6 +1128,36 @@ namespace Gratta.NuketownFeatures
         /// <summary>The roof vent: shot, it spins off.</summary>
         static readonly string[] VentTokens = { "roofvent", "roof_vent" };
 
+        /// <summary>Swingset seats: shot, they swing on their chains (they stay hanging).</summary>
+        static readonly string[] SwingTokens = { "swingset" };
+
+        /// <summary>Household things that topple: the fridge, the sofa, the shelves, the tables,
+        /// the trashcans, the telephone poles.</summary>
+        static readonly string[] ToppleTokens =
+        {
+            "refrigerator", "sofa", "book_shelf", "booth_table", "table01", "trashcan",
+            "telephone_pole", "garbage_beancan", "garbage_beercan",
+        };
+
+        /// <summary>Small things that scatter: the chickens, the wine crates, the pottery.</summary>
+        static readonly string[] ScatterTokens =
+        {
+            "chicken", "wine_crate", "aztec_pottery", "flower_pot",
+        };
+
+        /// <summary>Things that let go and drop: the clothesline.</summary>
+        static readonly string[] DropTokens = { "clothesline" };
+
+        /// <summary>Electrical things that spark and fall: the electric box, the sconces, the
+        /// light fixtures, the street lights.</summary>
+        static readonly string[] SparkTokens =
+        {
+            "electric_box", "sconce", "lightfixture", "light_hanging", "streetlight",
+        };
+
+        /// <summary>Foliage that bursts into leaves: the ferns.</summary>
+        static readonly string[] FernTokens = { "hr_fern", "fern" };
+
         /// <summary>What kind of come-down a prop gets, by its key; null when it is not one.</summary>
         static string ComeDownKind(string key)
         {
@@ -1140,6 +1175,12 @@ namespace Gratta.NuketownFeatures
             if (ContainsAny(key, TransformerTokens)) return "transformer";
             if (ContainsAny(key, HandleTokens)) return "handle";
             if (ContainsAny(key, VentTokens)) return "vent";
+            if (ContainsAny(key, SwingTokens)) return "swing";
+            if (ContainsAny(key, SparkTokens)) return "spark";
+            if (ContainsAny(key, ScatterTokens)) return "scatter";
+            if (ContainsAny(key, DropTokens)) return "drop";
+            if (ContainsAny(key, FernTokens)) return "fern";
+            if (ContainsAny(key, ToppleTokens)) return "topple";
             return null;
         }
 
@@ -1257,15 +1298,17 @@ namespace Gratta.NuketownFeatures
         /// from its key: a door, a painting, a curtain or a gate hangs and falls; anything else
         /// is knocked about in the style its kind asks for. False when the prop is a part of one
         /// that already carries a come-down (its hits are forwarded to the root instead).</summary>
-        bool AttachComeDown(Transform t, string kind)
+        bool AttachComeDown(Transform t, string kind, string key)
         {
             var go = t.gameObject;
 
-            // a mannequin is assembled from parts (a body, a head, arms) that sit under one
-            // root object (mp_nuked_female_01, Manaqiuen, Male01, ...): the whole root comes
-            // down, so its parts move together instead of one part floating away
+            // a mannequin's head pops off its neck when shot; the rest of the figure (a body,
+            // arms) is assembled under one root object (mp_nuked_female_01, Manaqiuen, Male01,
+            // ...) and the whole root comes down, so its parts move together instead of one
+            // part floating away
+            bool isHead = kind == "mannequin" && key.Contains("head");
             Transform fallT = t;
-            if (kind == "mannequin")
+            if (kind == "mannequin" && !isHead)
             {
                 var p = t.parent;
                 if (p != null && p.parent != null &&
@@ -1336,10 +1379,21 @@ namespace Gratta.NuketownFeatures
             switch (kind)
             {
                 case "mannequin":
-                    k.Kind = KnockStyle.Topple;
-                    k.Health = Mathf.Max(100f, PropHealth.Value * 1.34f);
-                    k.Sound = ConcreteDebrisSound;
-                    k.Push = 1.4f;
+                    if (isHead)
+                    {
+                        // the head: shot enough it pops off the neck and rolls
+                        k.Kind = KnockStyle.Pop;
+                        k.Health = Mathf.Max(50f, PropHealth.Value * 0.67f);
+                        k.Sound = ConcreteDebrisSound;
+                        k.Push = 1.5f;
+                    }
+                    else
+                    {
+                        k.Kind = KnockStyle.Topple;
+                        k.Health = Mathf.Max(100f, PropHealth.Value * 1.34f);
+                        k.Sound = ConcreteDebrisSound;
+                        k.Push = 1.4f;
+                    }
                     break;
                 case "books":
                     k.Kind = KnockStyle.Scatter;
@@ -1385,6 +1439,40 @@ namespace Gratta.NuketownFeatures
                     k.Kind = KnockStyle.Scatter;
                     k.Health = Mathf.Max(50f, PropHealth.Value);
                     k.Sound = MetalDebrisSound;
+                    k.Push = 1.4f;
+                    break;
+                case "swing":
+                    k.Kind = KnockStyle.Swing;
+                    k.Health = Mathf.Max(50f, PropHealth.Value);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.2f;
+                    k.SwingUp = 1.5f;
+                    break;
+                case "spark":
+                    k.Kind = KnockStyle.Sparks;
+                    k.Health = Mathf.Max(50f, PropHealth.Value);
+                    k.Sound = MetalDebrisSound;
+                    k.Push = 1.2f;
+                    break;
+                case "scatter":
+                    k.Kind = KnockStyle.Scatter;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    k.Sound = WoodDebrisSound;
+                    k.Push = 1.6f;
+                    break;
+                case "drop":
+                    k.Kind = KnockStyle.Drop;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    k.Push = 0.3f;
+                    break;
+                case "fern":
+                    k.Kind = KnockStyle.Burst;
+                    k.Health = Mathf.Max(25f, PropHealth.Value * 0.34f);
+                    break;
+                case "topple":
+                    k.Kind = KnockStyle.Topple;
+                    k.Health = Mathf.Max(100f, PropHealth.Value * 1.34f);
+                    k.Sound = WoodDebrisSound;
                     k.Push = 1.4f;
                     break;
             }
@@ -2714,6 +2802,10 @@ namespace Gratta.NuketownFeatures
         Burst,
         /// <summary>Sparks and flashes (an electrical prop), then falls over.</summary>
         Sparks,
+        /// <summary>Hangs from an anchor above (a swing's seat) and swings when hit.</summary>
+        Swing,
+        /// <summary>Comes off its parent (a mannequin's head) and rolls.</summary>
+        Pop,
     }
 
     /// <summary>A prop that hangs and comes down when damaged enough: a door (hits near its
@@ -2904,6 +2996,10 @@ namespace Gratta.NuketownFeatures
         public KnockStyle Kind = KnockStyle.Topple;
         public string Sound;
         public float Push = 1f;
+
+        /// <summary>For Swing: how far above the prop its anchor is (the chain's length).</summary>
+        public float SwingUp = 1.5f;
+
         public NuketownKnockable Root;
 
         public bool Broken { get { return Root != null ? Root.Broken : broken; } }
@@ -2967,6 +3063,19 @@ namespace Gratta.NuketownFeatures
                     NuketownPlugin.Flash(b.center, 6f, 0.25f);
                     NuketownPlugin.PuffSmoke(b.center, 1.2f);
                 }
+                if (Kind == KnockStyle.Swing)
+                {
+                    Swing(point, normal, b);
+                    OnKnock?.Invoke();
+                    return;
+                }
+                if (Kind == KnockStyle.Pop)
+                {
+                    // off it comes: the part leaves its parent (a mannequin's head off its neck)
+                    // and rolls away
+                    transform.SetParent(null, true);
+                    foreach (var w in GetComponentsInChildren<NuketownWatcher>()) w.enabled = false;
+                }
                 float down = Kind == KnockStyle.Scatter ? 0.1f : 0.35f;
                 NuketownPlugin.MakeFall(gameObject, point, normal, Push, down, Sound, scale);
                 OnKnock?.Invoke();
@@ -2975,6 +3084,36 @@ namespace Gratta.NuketownFeatures
             {
                 NuketownPlugin.Mod.Log.Error("Nuketown knock: " + e);
             }
+        }
+
+        /// <summary>A swing's seat: it keeps hanging from the frame (a hinge joint at the top of
+        /// its chains) and the hit pushes it, so it swings instead of falling off.</summary>
+        void Swing(Vector3 point, Vector3 normal, Bounds b)
+        {
+            foreach (var c in GetComponentsInChildren<Collider>())
+                if (c is MeshCollider mc) mc.convex = true;
+            var rb = gameObject.GetComponent<Rigidbody>();
+            if (rb == null) rb = gameObject.AddComponent<Rigidbody>();
+            rb.mass = Mathf.Clamp(b.size.magnitude * 2f, 2f, 20f);
+            rb.linearDamping = 0.4f;
+            rb.angularDamping = 0.4f;
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+
+            Vector3 world = new Vector3(b.center.x, b.max.y, b.center.z) + Vector3.up * SwingUp;
+            var hinge = gameObject.GetComponent<HingeJoint>();
+            if (hinge == null) hinge = gameObject.AddComponent<HingeJoint>();
+            hinge.autoConfigureConnectedAnchor = false;
+            hinge.connectedBody = null;              // the frame is part of the map
+            hinge.anchor = transform.InverseTransformPoint(world);
+            hinge.connectedAnchor = world;
+            hinge.axis = transform.right;
+            hinge.useLimits = true;
+            hinge.limits = new JointLimits { min = -70f, max = 70f };
+
+            Vector3 dir = normal.sqrMagnitude > 0.01f ? normal.normalized : transform.forward;
+            rb.AddForceAtPosition(dir * Push * rb.mass * 1.2f, point, ForceMode.Impulse);
+            if (!string.IsNullOrEmpty(Sound)) NuketownPlugin.PlayGameSound(Sound, point);
+            if (gameObject.GetComponent<NuketownFall>() == null) gameObject.AddComponent<NuketownFall>();
         }
     }
 

@@ -35,7 +35,8 @@ Physics base props
 destroyable props
 climbable surfaces
 doors, paintings and curtains come down when shot (a door needs its hinges shot out)
-mannequins topple, books scatter, gutters and antennas fall, hedges burst into leaves, transformers short out with sparks
+mannequins topple and their heads pop off, books scatter, gutters and antennas fall, hedges burst into leaves, transformers short out with sparks
+the fridge, sofa, shelves, tables, trashcans and telephone poles topple, the chickens, wine crates, pottery and flower pots scatter, the clothesline drops, the swingset seats swing on their chains
 bullet holes cut through wood and plaster (see-through, with a sleeve dressed in the shot material), burn marks on hot rounds and blasts
 breakable windows, TV screens, wall breaches, a hidden nuke button, car alarms
 upscaled textures with normal and metallic/gloss maps (PBR)
